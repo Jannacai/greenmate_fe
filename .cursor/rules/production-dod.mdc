@@ -1,0 +1,43 @@
+---
+description: Definition of Done cho storefront greenmate_fe — chuẩn production thương mại, không code tạm dev/test
+alwaysApply: true
+---
+
+# Definition of Done — greenmate_fe (production-first)
+
+> Mọi page/component/module coi là "xong" chỉ khi qua hết checklist này. Mục tiêu:
+> production thương mại, trải nghiệm khách + thanh toán thật → tốc độ, ổn định, bảo mật là mặc định.
+
+## API & data (bắt buộc)
+
+- [ ] Đọc dữ liệu chỉ qua `lib/api/*` trong Server Component; mutation qua Server Action (`lib/actions/*`)
+- [ ] KHÔNG gọi tipjs/`API_KEY`/token từ `'use client'`; không `NEXT_PUBLIC_*` cho secret
+- [ ] Cache theo bảng §IV-E: catalog `'use cache'` + tag; cart/checkout/profile `no-store`
+- [ ] KHÔNG `no-store` bừa cho catalog/redirect (rà lại các path F5 gọi API mỗi lần, VD `getProductRedirectMeta`)
+- [ ] `revalidateTag`/`revalidatePath` sau mutation liên quan
+- [ ] Mapper tách `lib/mappers/*` — UI không phụ thuộc shape raw
+
+## Performance & UX (Core Web Vitals)
+
+- [ ] Hero LCP: `HeroSectionBlock` + `priority`, KHÔNG `await` banner ở page root
+- [ ] Mọi `<Image>` có `sizes` chính xác + `quality` nhất quán SSR/client
+- [ ] `loading.js` + `error.js` (tiếng Việt) ở route quan trọng; skeleton khớp kích thước thật (tránh CLS)
+- [ ] Component nặng (Swiper, chart) `dynamic()` + `ssr:false`; scroll listener `passive` + RAF
+- [ ] SSR static layer dùng `invisible` (không `hidden`) khi swap client overlay (§IX)
+
+## Production build & bảo mật
+
+- [ ] Build production (`output: 'standalone'`), KHÔNG `next dev` khi deploy
+- [ ] Cookie session `httpOnly` + `secure` (prod) + `sameSite: lax`; CSP/HSTS trong `next.config.mjs`
+- [ ] Chạy được cả local Docker và VPS chỉ khác env (`NEXT_PUBLIC_API_URL`, `NODE_ENV`)
+
+## Nhất quán & đúng nguồn sự thật
+
+- [ ] Giá/voucher/stock lấy từ API đã enrich — KHÔNG tự tính FE (§XVII); strip voucher chỉ khi `has_voucher_discount`
+- [ ] Pill CTA commerce dùng `PRIMARY_CTA_BTN_*` (`brand-accent-deep`) — không `bg-brand-dark` / `bg-brand-primary` (§VI-A §C.1)
+- [ ] Responsive 2 tầng: mobile-first + `lg:`, KHÔNG `md:` đổi layout; test 375/768/1024/1280
+- [ ] Xóa `MOCK_*` khi đã nối API thật trên production path
+
+Chi tiết kiến trúc, màu, cache, hero: `.cursorrules`.
+
+> **Đích đến / roadmap:** `PRODUCTION-BLUEPRINT.md` (repo này) — đồng bộ với master `tipjs/PRODUCTION-BLUEPRINT.md`. Rà soát = đối chiếu blueprint dạng PASS/FAIL, không mở hạng mục ngoài file.

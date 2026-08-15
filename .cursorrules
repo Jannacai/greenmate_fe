@@ -1,0 +1,2129 @@
+# NEXT.JS DEVELOPMENT GUIDELINES (JAVASCRIPT) - PRODUCTION STANDARD
+
+## MỤC LỤC (thứ tự đọc khuyến nghị)
+
+| § | Nội dung |
+|---|----------|
+| I–III | Core, SEO, Performance tổng quan |
+| **IV** | **API layer — bảo mật, cache, Server Actions** |
+| V | State & data |
+| VI / VI-A–J | Styling, màu, responsive, PageSpeed, UI consistency |
+| **VII** | **Security, cookie, env, CSP** |
+| VIII | Lưu ý Cursor |
+| IX–X | SSR + client overlay, Swiper |
+| XI | Next.js 16 / React 19 (`use cache`, Suspense, hooks) |
+| XII | TanStack Query (client) — **phải qua Server Action** |
+| XIII–XV | Animation, Zustand, performance tools |
+| XVI | Thư viện khuyến nghị |
+| XVII | Voucher hiển thị (đồng bộ tipjs) |
+| **XVIII** | **Cookbook module mới** |
+| **XIX** | **Chuẩn e-commerce (Coolmate-like)** |
+
+> Ghi chú: số section lịch sử không liên tục (VI-A… không có VI đơn; VII sau IX).
+> Khi tham chiếu chéo, dùng **tên section** thay vì chỉ số.
+
+## I. CORE PRINCIPLES
+
+- Ngôn ngữ: Modern JavaScript (ES6+). Tuyệt đối không dùng TypeScript
+  (.ts/.tsx).
+- Ưu tiên Server Components tối đa. Chỉ dùng "use client" khi thực sự cần tương
+  tác, state, hoặc browser API.
+- Sử dụng JSDoc chi tiết cho custom hooks, API functions, và component phức tạp.
+- Tuân thủ App Router của Next.js.
+
+Cấu trúc thư mục chính:
+
+- app/ → Route groups: `(marketing)` (catalog, home), `(auth)` (login/signup),
+  `(checkout)` (giỏ, thanh toán) — tách dần khi nối API thật
+- components/ui/ → Atomic UI (shadcn khi cần)
+- components/features/ → Business blocks (cart drawer, search modal…)
+- components/common/ → Header, Footer, Hero, Layout…
+- components/product/ → ProductCard, slider, PDP blocks
+- lib/api/ → **Duy nhất** nơi gọi tipjs (xem §IV)
+- lib/actions/ → Server Actions mutation (cart, auth, checkout…)
+- lib/auth/ → cookie options, refreshAccessToken, session helpers
+- lib/mappers/ → Map response tipjs → shape UI (ProductCard, banner slide…)
+- lib/shared/ → env.js, response.js, listPagination (copy pattern admin)
+- lib/utils.js → cn() và helper thuần
+- hooks/ → Custom hooks (scroll, debounce, mobile…)
+- stores/ → Zustand (cart UI optimistic, wishlist tạm — không thay server cart)
+
+## II. SEO (HIỆN TẠI CHỈ LÀM CƠ BẢN)
+
+Hiện tại dự án đang ở giai đoạn phát triển giao diện và chức năng chính. Chưa có
+nội dung text, mô tả, và hình ảnh thực tế.
+
+**Quy tắc SEO hiện tại:**
+
+- Mọi page phải có metadata cơ bản (title, description).
+- Sử dụng Semantic HTML đúng chuẩn (<main>, <section>, <h1>, <article>...).
+- Chỉ một <h1> trên mỗi trang.
+- Thêm alt text cho hình ảnh (dùng placeholder text tạm thời).
+- Basic Open Graph (title, description, image).
+
+**Không làm các phần sau ở giai đoạn này:**
+
+- JSON-LD Structured Data
+- Advanced Schema markup
+- Dynamic SEO phức tạp
+- Content optimization
+
+Khi có nội dung thật sau này mới bổ sung SEO nâng cao.
+
+## III. PERFORMANCE & PRODUCTION
+
+- Luôn dùng next/image với priority, sizes, quality.
+- Bắt buộc có loading.js (skeleton UI) và error.js ở các route quan trọng.
+- Sử dụng caching strategy hợp lý (bảng §IV-E — không đoán TTL tùy ý).
+- Dùng dynamic() cho component nặng.
+- Bật `cacheComponents: true` trong `next.config.mjs` khi dùng `'use cache'`.
+- Security headers + CSP trong `next.config.mjs` (mẫu §VII-F — copy từ admin).
+- Mục tiêu production: PageSpeed Mobile/Desktop ≥ 90 (§VI-C).
+
+## IV. API LAYER — CHUẨN PRODUCTION (RẤT QUAN TRỌNG)
+
+> Mọi request tipjs **bắt buộc** đi qua `lib/api/*`. Backend là nguồn sự thật;
+> FE không tự tính giá/voucher/stock (xem §XVII).
+
+### A. Luồng gọi API — không đảo ngược
+
+```
+READ (catalog, banner, PDP):
+  Server Component → lib/api/<entity>.js → lib/api/client.js → tipjs
+
+MUTATION (cart, login, checkout):
+  Client UI → Server Action (lib/actions/*) → lib/api/* → tipjs
+            → revalidateTag / revalidatePath
+
+CLIENT INTERACTIVE (infinite scroll, search debounce):
+  Client → Server Action HOẶC route handler nội bộ — KHÔNG fetch tipjs + API_KEY từ browser
+```
+
+**Cấm tuyệt đối:**
+- `fetch(NEXT_PUBLIC_API_URL)` trong `'use client'` với secret / user token
+- Import `MOCK_*` trực tiếp trong page/component sau khi đã có API thật
+- Gọi tipjs từ `useEffect` cho nội dung above-the-fold (hero, grid SP đầu trang)
+
+### B. `lib/api/client.js` — contract bắt buộc
+
+Tham chiếu implement: `greenmate_admin/src/lib/api/client.js` (điều chỉnh cookie tên user).
+
+| Header | Khi nào | Ghi chú |
+|--------|---------|---------|
+| `x-api-key` | **Mọi** request | `API_KEY` server-only — `lib/shared/env.js` |
+| `authorization` | User đã login | Access token (tipjs không dùng prefix `Bearer`) |
+| `x-client-id` | User đã login | MongoDB `_id` user |
+| `refreshtoken` | Chỉ refresh | **lowercase** — `POST /auth/user/refreshtoken` |
+| `Content-Type: application/json` | POST/PATCH | |
+
+```js
+// lib/shared/env.js — bắt buộc trước khi nối API production
+// NEXT_PUBLIC_API_URL=http://localhost:3055/api/v1
+// API_KEY=<khớp tipjs>
+// Production: thiếu API_KEY → throw lúc khởi tạo
+```
+
+**Xử lý response tipjs:**
+```json
+{ "message": "...", "status": 200, "metadata": { ... } }
+```
+
+- List: `metadata` có thể là `{ data: [], total, page }` hoặc `{ items: [] }` — dùng
+  `lib/shared/response.js` → `normalizeListResponse(raw)`.
+- Detail: `raw.metadata?.data ?? raw.metadata ?? raw`.
+- Lỗi: đọc `body.message` — không expose stack/backend ra UI.
+
+**401 (user đã login):** refresh một lần (`lib/auth/refreshAccessToken.js`) → retry;
+vẫn 401 → xóa cookie + redirect `/login?from=...`.
+
+**403 account blocked/pending:** redirect session-clear (route handler) — không loop refresh.
+
+Chỉ gọi `apiGet/apiPost/...` từ **Server Components** và **Server Actions**.
+
+### C. Phân loại endpoint tipjs (storefront)
+
+| Loại | Ví dụ | Auth | Cache FE |
+|------|-------|------|----------|
+| Public read | `GET /product`, `GET /product/:id`, `GET /discount/discount` | Chỉ `x-api-key` | Có (§IV-E) |
+| Public read (cần backend bổ sung) | `GET /banner/public?placement=home_hero` | Chỉ `x-api-key` | Có |
+| User protected | `GET/POST /cart`, `POST /checkout/order`, `GET /profile` | + token + client-id | **Không** |
+| Auth | `POST /auth/user/login`, `/signup`, `/logout`, `/refreshtoken` | Theo route | **Không** |
+| Admin only | `/product/shop/list`, `/banner` CRUD | RBAC — **không dùng trên FE** | — |
+
+Prefix cố định: `/api/v1/...` (đã gộp trong `NEXT_PUBLIC_API_URL`).
+
+### D. Module `lib/api/<entity>.js`
+
+```js
+// lib/api/product.js — pattern chuẩn
+import { cacheLife, cacheTag } from 'next/cache';
+import { apiGet } from '@/lib/api/client';
+import { normalizeListResponse } from '@/lib/shared/response';
+import { mapProductForCard, mapProductDetail } from '@/lib/mappers/product';
+
+export async function getPublishedProducts(params = {}) {
+  'use cache';
+  cacheLife('hours');
+  cacheTag('products');
+  cacheTag(`products:${params.type ?? 'all'}`);
+
+  const qs = new URLSearchParams({ page: 1, limit: 20, ...params });
+  const raw = await apiGet(`/product?${qs}`, {
+    revalidate: 3600,
+    tags: ['products'],
+  });
+  const { items } = normalizeListResponse(raw);
+  return items.map(mapProductForCard);
+}
+
+// PDP: URL FE dùng slug — tipjs GET /product/:id hiện chỉ nhận ObjectId.
+// Cách 1: list/search API trả slug → lưu _id khi link; fetch GET /product/{_id}
+// Cách 2 (khuyến nghị): bổ sung tipjs GET /product/slug/:slug — rồi gọi ở đây.
+export async function getProductBySlug(slug) {
+  'use cache';
+  cacheLife('hours');
+  cacheTag(`product:${slug}`);
+  const raw = await apiGet(`/product/slug/${slug}`, {
+    revalidate: 3600,
+    tags: [`product:${slug}`],
+  });
+  return mapProductDetail(raw?.metadata ?? raw);
+}
+```
+
+- Tên function mô tả chức năng (`getPublishedProducts`, `addToCart`) — không hardcode URL trong component.
+- Mapper tách riêng `lib/mappers/*` — UI không phụ thuộc shape raw MongoDB.
+- Sau khi có API thật: **xóa export `MOCK_*`** hoặc giữ chỉ trong `__fixtures__` dev.
+
+### E. Bảng cache — quyết định theo data, không theo page
+
+| Dữ liệu | Chiến lược | TTL / tag gợi ý |
+|---------|------------|------------------|
+| Home hero banner | `'use cache'` + tag | `hours` — `banners:home_hero` |
+| Category banner | `'use cache'` + tag | `hours` — `banners:hat_hero` |
+| Product list (home slider, PLP) | `'use cache'` + tag | `hours` — `products`, `products:dryseed` |
+| Product detail (PDP) | `'use cache'` per slug | `hours` — `product:{slug}` |
+| Collection | `'use cache'` | `hours` |
+| Search có `?q=` | `revalidate: 300` hoặc Suspense không cache | `minutes` |
+| Cart count / giỏ | `cache: 'no-store'` | `<Suspense>` |
+| Checkout / payment | `cache: 'no-store'` | không cache |
+| Profile user | `cache: 'no-store'` | không cache |
+| Auth session | cookie httpOnly | không cache grants |
+
+**Invalidate sau mutation (Server Action):**
+- Thêm giỏ → `revalidateTag('cart')` (không invalidate toàn bộ `products`).
+- Admin đổi giá SP (webhook sau này) → `revalidateTag('products')` + `product:{slug}`.
+
+**Trang có filter URL phức tạp (sort, facet):** cân nhắc `export const dynamic = 'force-dynamic'`
+hoặc cache theo serialized query key — tránh cache nhầm kết quả filter.
+
+### F. Server Actions — mutation (cart, auth, checkout)
+
+```js
+// lib/actions/cart.js
+'use server';
+import { z } from 'zod';
+import { revalidateTag } from 'next/cache';
+import { addToCart as addToCartApi } from '@/lib/api/cart';
+import { requireUserSession } from '@/lib/auth/requireUserSession';
+
+const schema = z.object({ skuId: z.string().min(1), quantity: z.coerce.number().min(1).max(99) });
+
+export async function addToCartAction(prevState, formData) {
+  const session = await requireUserSession(); // redirect nếu chưa login
+  const parsed = schema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: 'Dữ liệu không hợp lệ' };
+
+  try {
+    await addToCartApi(parsed.data, session);
+    revalidateTag('cart');
+    return { success: true };
+  } catch {
+    return { error: 'Không thể thêm vào giỏ hàng' };
+  }
+}
+```
+
+- Validate Zod **trong action** — không tin client.
+- Trả `{ success, error, data }` — không `throw` ra UI.
+- Form: `useActionState` + `react-hook-form` (§V).
+
+### G. Parallel fetch — tránh waterfall
+
+```js
+export default async function HomePage() {
+  const [heroSlides, hatProducts, suaProducts] = await Promise.all([
+    getActiveBanners('home_hero'),
+    getPublishedProducts({ type: 'dryseed', limit: 12 }),
+    getPublishedProducts({ type: 'milkseed', limit: 12 }),
+  ]);
+  // ...
+}
+```
+
+### H. Anti-patterns API (đã gây lỗi trên dự án khác)
+
+```
+✗ NEXT_PUBLIC_API_KEY — lộ key ra browser
+✗ Page import MOCK_HAT_PRODUCTS thay vì getHatProducts()
+✗ Hero banner fetch trong useEffect (mất LCP, không SEO)
+✗ cache: 'no-store' cho toàn bộ home — over-fetch
+✗ Không gửi x-api-key → 403 "api key is missing"
+✗ Parse thiếu metadata → UI undefined silently
+✗ Client Component gọi apiGet trực tiếp
+✗ TanStack Query cho hero / product grid above-the-fold
+✗ await getActiveBanners() ở page root — block shell (§IX-E)
+✗ Hero Suspense fallback chỉ khối xám — mất LCP candidate (§IX-E)
+```
+
+## V. STATE & DATA
+
+- **Server State:** Server Components + Server Actions + `lib/api/*` (§IV).
+- **Client State:** Zustand — UI ephemeral (drawer mở/đóng, optimistic cart badge tạm);
+  **không** mirror toàn bộ giỏ server trong Zustand persist thay API.
+- **Form:** react-hook-form + zod + `useActionState` (§IV-F).
+- **URL state:** filter/sort/search trên PLP — `searchParams` + `useTransition` (shareable URL).
+- **Realtime (cart count header):** `<Suspense>` + server fetch `no-store` — không polling 5s.
+
+## VI. STYLING & CLEAN CODE
+
+- Styling: Tailwind CSS + hàm cn() (clsx + tailwind-merge).
+- Mỗi component chỉ làm một trách nhiệm.
+- Tách logic phức tạp ra custom hooks.
+- Đặt tên biến/hàm/component rõ ràng, có ý nghĩa.
+
+**Quy tắc màu thương hiệu (bắt buộc áp dụng nhất quán):**
+
+Màu được định nghĩa trong globals.css — dùng class Tailwind `brand-*`:
+
+| Token                 | Hex       | Dùng cho                                              |
+|-----------------------|-----------|-------------------------------------------------------|
+| `brand-primary`       | #6B4E3D   | **Màu chủ đạo nâu đất** — link, swatch chọn, tab active, focus ring |
+| `brand-primary-light` | #8B6B4F   | Topbar, accent phụ nhạt hơn |
+| `brand-sale`          | #EA580C   | Pill **% giảm** — cam đậm (card, PDP, search) |
+| `brand-accent-deep`   | #23160F   | **Nút CTA commerce** — Thêm giỏ, Đăng nhập, thanh toán |
+| `brand-accent`        | #D4A373   | Highlight, tag, badge phụ, icon accent                |
+| `brand-dark`          | #1A1A1A   | Tiêu đề, body text chính, icon tối — **không** nền CTA pill |
+| `brand-light`         | #F4F3EF   | Nền section sáng, card background nhẹ                 |
+| `brand-gray`          | #F8F9FA   | Nền trang, divider, input background                  |
+
+Quy tắc cụ thể:
+- **Pill CTA commerce** (full-width / sticky / modal): `PRIMARY_CTA_BTN_CORE_CLASS` trong
+  `lib/shared/breakpoints.js` → `bg-brand-accent-deep text-white` (chuẩn PDP「Thêm vào giỏ」)
+- Nút **chip/tag selected** (biến thể, filter): `bg-brand-primary text-white`
+- Nút **outline secondary**: `border-gray-300` → hover `border-brand-primary text-brand-primary`
+- Nút **disabled**: `opacity-40`–`opacity-50` + `cursor-not-allowed`
+- Text link: `text-brand-primary hover:underline`
+- Border focus / ring: `ring-brand-primary` hoặc `border-brand-primary`
+- Tuyệt đối **không** dùng `bg-brand-dark` cho CTA pill — `brand-dark` chỉ dành cho chữ/icon
+- Tuyệt đối **không** dùng `gray-900` / `black` / màu Tailwind mặc định cho interactive states — thay bằng `brand-*`.
+
+---
+
+## VI-A. PHỐI MÀU & TƯƠNG PHẢN (BẮT BUỘC)
+
+> Mục tiêu: Mọi component phải đọc được rõ ràng, có phân cấp thị giác rõ ràng
+> (hierarchy), và đồng nhất với màu chủ đạo **nâu đất / đà** của GreenMate (không xanh lá).
+
+### A. Phân cấp màu chữ (Text Hierarchy)
+
+Trong mọi component, chữ phải có ít nhất 3 cấp độ đậm nhạt rõ ràng:
+
+| Cấp | Vai trò                       | Màu Tailwind             | Ví dụ                     |
+|-----|-------------------------------|--------------------------|---------------------------|
+| 1   | Tiêu đề / giá chính / CTA     | `text-brand-dark`        | Tên sản phẩm, giá bán     |
+| 2   | Nội dung phụ / label          | `text-gray-600`          | Mô tả ngắn, tên variation |
+| 3   | Ghi chú / placeholder / mờ   | `text-gray-400`          | Giá gốc gạch ngang, range |
+
+**Không dùng `text-black` hoặc `text-gray-900`** — dùng `text-brand-dark` để
+giữ nhất quán sắc nâu tối của brand.
+
+### B. Luật nền — chữ (Background / Text Contrast)
+
+Luôn đảm bảo contrast ratio ≥ 4.5:1 (WCAG AA) cho text thường:
+
+| Nền                            | Chữ phù hợp                    | KHÔNG dùng         |
+|--------------------------------|--------------------------------|--------------------|
+| `bg-white`                     | `text-brand-dark`, `text-gray-600` | `text-gray-200`    |
+| `bg-brand-gray` (#F8F9FA)      | `text-brand-dark`, `text-gray-600` | `text-gray-300`    |
+| `bg-brand-light` (#F4F3EF)     | `text-brand-dark`, `text-gray-700` | `text-gray-400`    |
+| `bg-brand-accent-deep` (#23160F) | `text-white` **bắt buộc** | `text-gray-200` |
+| `bg-brand-primary` (#6B4E3D)   | `text-white` **bắt buộc**      | `text-gray-200`    |
+| `bg-brand-accent` (#D4A373)    | `text-brand-dark` hoặc `text-white` | `text-gray-400`  |
+| Frosted/blur overlay           | `text-brand-dark` hoặc `text-white` tùy độ tối | — |
+
+### C. Luồng màu trạng thái tương tác (Interaction State Flow)
+
+Mọi button/input/tag phải theo đúng luồng màu sau, **không được tự sáng tác**:
+
+```
+Default  → bg-white   border-gray-300   text-gray-600
+Hover    → bg-white   border-brand-primary  text-brand-primary
+Active   → bg-brand-primary  border-brand-primary  text-white
+Focus    → ring-2 ring-brand-primary/50  (thêm vào bất kỳ state nào)
+Disabled → opacity-40  (giữ màu state hiện tại, thêm cursor-not-allowed)
+```
+
+### C.1. Nút CTA commerce (pill) — BẮT BUỘC
+
+> **Nguồn sự thật:** `PRIMARY_CTA_BTN_CORE_CLASS` + `PRIMARY_CTA_BTN_PILL_CLASS` trong
+> `lib/shared/breakpoints.js` — cùng màu shell PDP「Thêm vào giỏ」(`PDP_ADD_TO_CART_BAR_ROW_CLASS`).
+
+| Vai trò | Class token | Màu nền |
+|---------|-------------|---------|
+| Thêm giỏ PDP / sticky bar | `PDP_STICKY_BAR_ADD_BTN_CLASS` | `brand-accent-deep` |
+| Đăng nhập / đăng ký modal | `AUTH_SUBMIT_BTN_CLASS` | `brand-accent-deep` |
+| Search「Xem tất cả」 | `SEARCH_MODAL_VIEW_ALL_BTN_CLASS` | `brand-accent-deep` |
+| Giỏ / thanh toán sticky | `CART_STICKY_BAR_*_CTA_*` | `brand-accent-deep` |
+| Ví voucher Áp dụng / Tiếp tục | `CART_VOUCHER_WALLET_*_BTN_CLASS` | `brand-accent-deep` |
+
+**Anti-patterns CTA commerce:**
+```
+✗ bg-brand-dark trên pill CTA — nhầm với Coolmate đen thuần, lệch PDP
+✗ bg-brand-primary trên pill CTA commerce — pill CTA dùng accent-deep; primary cho chip/link
+✗ Hardcode màu trong component — import token breakpoints.js
+```
+
+### D. Phối màu giữa các thành phần trong cùng component
+
+**Nguyên tắc "1 điểm nhấn — tất cả còn lại trung tính":**
+- Pill **CTA commerce** dùng `brand-accent-deep` — tối đa **1** pill CTA đậm trong vùng
+- Chip/swatch **đang chọn** dùng `brand-primary` — không trùng vai trò với pill CTA cùng khối
+- Các phần tử còn lại dùng màu trung tính (white/gray) để không tranh sáng
+- `brand-accent` (#D4A373 vàng nâu) dùng làm điểm nhấn phụ — KHÔNG dùng
+  cùng lúc với `brand-primary` trên cùng 1 element
+
+**Ví dụ đúng cho ProductCard:**
+```
+Ảnh          → nền neutral (ảnh tự nhiên)
+Badge        → rose/blue/amber (trạng thái, KHÔNG dùng brand-primary)
+Swatch chọn  → brand-primary fill  ← điểm nhấn duy nhất
+Swatch khác  → white + gray border (trung tính)
+Overlay      → white/55 frosted (trung tính, bán trong suốt)
+Giá chính    → brand-dark (text đậm, không phải màu)
+```
+
+### E. Màu badge / label — KHÔNG dùng brand-primary
+
+Badge trạng thái sản phẩm có quy ước màu riêng để PHÂN BIỆT với interactive:
+
+| Badge type  | Màu nền           | Ý nghĩa            |
+|-------------|-------------------|--------------------|
+| `hot`       | `bg-brand-primary` | Bán chạy — nâu đất đậm #6B4E3D |
+| `new`       | `bg-blue-500`     | Mới về             |
+| `sale`      | `bg-amber-500`    | Đang giảm giá      |
+| Tùy chỉnh   | `bg-brand-accent` | Nhãn thương hiệu   |
+
+**Lý do**: Nếu badge dùng `bg-brand-primary` (nâu đất chủ đạo), user sẽ nhầm tưởng
+là nút bấm được. Màu badge phải khác hoàn toàn với interactive elements.
+
+### F. Màu giá — phân cấp thị giác rõ ràng
+
+```
+Giá sau giảm  → text-brand-dark  font-bold  (nổi bật nhất)
+Giá gốc       → text-gray-400    line-through  (ẩn đi)
+Badge % giảm  → text-white  bg-brand-sale  (#EA580C cam đậm)
+Giá thường    → text-brand-dark  font-bold  (không có đối nghịch → vẫn nổi)
+```
+
+### G. Xử lý Text Overflow (Tràn chữ)
+
+> Nguyên tắc: Mọi text trong component cố định width PHẢI được xử lý overflow
+> rõ ràng. Không để text tràn hoặc bị cắt ngẫu nhiên do `overflow-hidden` của
+> container cha.
+
+**Khi nào dùng gì:**
+
+| Tình huống                                    | Giải pháp                          | Class Tailwind               |
+|-----------------------------------------------|------------------------------------|------------------------------|
+| Tiêu đề / tên sản phẩm 1 dòng                 | Cắt, hiện `…`                      | `truncate`                   |
+| Tiêu đề / tên sản phẩm nhiều dòng             | Giới hạn số dòng                   | `line-clamp-2`               |
+| Badge / label ngắn bắt buộc đủ chữ           | Không wrap, không cắt              | `whitespace-nowrap`          |
+| Mô tả dài, đọc đủ quan trọng                 | Cho wrap tự nhiên, không giới hạn  | *(mặc định)*                 |
+| Text trong flex/grid bị tràn ra ngoài        | Cho phép shrink + truncate         | `min-w-0 truncate`           |
+| Số giá / mã code quan trọng                  | Không bao giờ truncate             | `whitespace-nowrap flex-shrink-0` |
+
+**Quy tắc bắt buộc trong flex container:**
+- Flex child cần truncate PHẢI có `min-w-0` — nếu không, `truncate` sẽ không hoạt động
+- Flex child KHÔNG được cắt (code, giá) → thêm `flex-shrink-0`
+- Container cha có `overflow-hidden` → kiểm tra kỹ mọi child có xử lý overflow chưa
+
+**Responsive overflow:**
+```
+Mobile (card ~173px):  truncate, ẩn sub-label (hidden md:block)
+Tablet (card ~240px):  line-clamp-2, có thể hiện thêm label (md:block lg:max-w-none)
+Desktop (card ~305px): hiển thị đầy đủ (lg:max-w-none)
+```
+
+**Checklist overflow trước khi commit:**
+- [ ] Text trong card/badge đã có `truncate` hoặc `line-clamp-*`?
+- [ ] Flex child cần truncate đã có `min-w-0`?
+- [ ] Mã code / số tiền / label quan trọng đã có `flex-shrink-0 whitespace-nowrap`?
+- [ ] Đã test hiển thị trên mobile (~375px), iPad (~768px, ~1023px — phải giống mobile) và desktop (~1024px, ~1280px)?
+
+Các section trên trang nên luân phiên nền nhạt để tạo nhịp:
+
+```
+Section 1 → bg-white
+Section 2 → bg-brand-gray  (#F8F9FA) hoặc #f2f2f2 (danh mục con L1 — MARKETING_SURFACE_ALT_CLASS)
+Section 3 → bg-white
+Section 4 → bg-brand-light (#F4F3EF)  ← dùng thưa, cho section đặc biệt
+```
+
+**Khoảng cách giữa section marketing:** dùng token `lib/shared/breakpoints.js` — xem VI-D §D.1.
+Không hardcode `py-*` / `bg-*` riêng trên page mới.
+
+**Không dùng `bg-brand-primary` làm nền section lớn** — chỉ dùng cho
+button/chip/highlight nhỏ. Nền xanh đậm phủ rộng sẽ gây mỏi mắt.
+
+### H. Checklist màu sắc trước khi commit
+
+- [ ] Contrast chữ/nền ≥ 4.5:1 cho text thường?
+- [ ] Chỉ 1 điểm nhấn `brand-primary` trong component?
+- [ ] Badge KHÔNG dùng `brand-primary`?
+- [ ] Text hierarchy có đủ 3 cấp (đậm / vừa / nhạt)?
+- [ ] Button/tag follow đúng luồng Default→Hover→Active→Disabled?
+- [ ] Nền section luân phiên white / brand-gray?
+
+---
+
+## VI-B. RESPONSIVE DESIGN — TYPOGRAPHY & SPACING (BẮT BUỘC)
+
+> Nguyên tắc cốt lõi: **Mobile-first, 2 tầng layout** — iPad tuân theo mobile, không có tier tablet riêng.
+> Tỉ lệ chuẩn: desktop ≈ mobile × 1.25–1.5.
+
+### A. Breakpoint — Mobile layout (phone + iPad) / Desktop
+
+| Tầng | Viewport | Tailwind | Thiết bị mục tiêu |
+|------|----------|----------|-------------------|
+| **Mobile layout** | `< 1024px` | mặc định (không prefix) | Phone, iPad dọc/ngang |
+| **Desktop layout** | `≥ 1024px` | `lg:` | Laptop, desktop |
+
+**Quy tắc bắt buộc — iPad = mobile layout:**
+- **Cấm** dùng `md:` để đổi layout (grid cột, header, story, slider, ẩn/hiện block).
+- Chỉ `lg:` mới được chuyển sang desktop (nav đầy đủ, Swiper 4 cột, story hàng ngang, hero 16:5…).
+- Hằng số dùng chung: `lib/shared/breakpoints.js` — `BREAKPOINT_LG = 1024`.
+- Hook: `useIsMobile()` = `<1024` (mobile layout) · `useIsDesktop()` `≥1024` — `hooks/useBreakpoint.js`.
+- `useIsTablet()` chỉ detect thiết bị iPad 768–1023 — **không** dùng để đổi layout.
+- Swiper / overlay client nặng: chỉ bật từ `lg:`; phone + iPad dùng static SSR (grid 2 cột + XEM THÊM).
+- Touch target **44px** bắt buộc trên mobile layout (phone + iPad cảm ứng).
+
+**Layout mobile (áp dụng cả iPad):**
+- Header: icon bar (search, giỏ, menu) — không nav text đầy đủ.
+- StoryMenu: fixed bottom strip — không hàng ngang desktop.
+- Product: grid **2 cột** + nút XEM THÊM — không slider 3 cột.
+- Hero: ảnh mobile — `HeroDualImage` (`lg:hidden` mobile · `hidden lg:block` desktop).
+- PromotionBar: dưới story — không trong header.
+
+**Test bắt buộc trước commit:** ~375px (phone) · **768px** (iPad dọc — phải giống mobile) · **1023px** (iPad ngang — vẫn mobile) · **1024px** (bắt đầu desktop) · ~1280px.
+
+### B. Thang Font-size
+
+| Vai trò                        | Mobile layout (<1024) | Desktop (lg+)     | Tailwind class              |
+|--------------------------------|-----------------------|-------------------|-----------------------------|
+| Page title / Hero H1           | 24px                  | 40–48px           | `text-2xl lg:text-5xl`      |
+| Section title / H2             | 18px                  | 28–32px           | `text-lg lg:text-[28px]`    |
+| Card title / H3                | 14px                  | 16–18px           | `text-sm lg:text-base`      |
+| Body large (giá, nổi bật)      | 14px                  | 16px              | `text-sm lg:text-base`      |
+| Body regular (mô tả, label)    | 12–13px               | 14px              | `text-xs lg:text-sm`        |
+| Caption / tag / badge          | 10–11px               | 12px              | `text-[10px] lg:text-xs`    |
+| Button text                    | 12–13px               | 14px              | `text-xs lg:text-sm`        |
+
+**Quy tắc font-weight:**
+- Tiêu đề section: `font-bold` (700)
+- Giá, CTA: `font-bold` (700)
+- Label, body: `font-medium` (500) hoặc `font-semibold` (600)
+
+### C. Thang Spacing (lưới 4px)
+
+| Vai trò                              | Mobile layout         | Desktop (lg)      | Tailwind                    |
+|--------------------------------------|-----------------------|-------------------|-----------------------------|
+| Padding button / badge               | 6–8px                 | 8–12px            | `px-2 py-1 lg:px-3 lg:py-1.5`|
+| Gap trong row                        | 8px                   | 16–20px           | `gap-2 lg:gap-5`            |
+| Padding card                         | 8–12px                | 12–16px           | `p-2 lg:p-3`                |
+| Tiêu đề → content                    | 12–16px               | 20–24px           | `mb-3 lg:mb-5`              |
+| Padding ngang container              | 16px                  | 60px              | `px-4 lg:px-[60px]`         |
+| Padding dọc section                  | 32–40px               | 48–64px           | `py-8 lg:py-16`             |
+
+### D. Grid & layout commerce
+
+| Thành phần | Mobile layout (<1024, gồm iPad) | Desktop (lg+) |
+|------------|----------------------------------|---------------|
+| Product slider / PLP | 2 cột grid + XEM THÊM | 4 cột Swiper |
+| Product card ảnh | `aspect-[3/4]` (scale theo width) | `aspect-[4/5]` |
+| Category card (toggle menu) | 128×170 (mẫu cũ) | 230×320 | **Số Coolmate mới → §VI-B J** (VD 161×202 … 209×261) |
+| Container gutter | 16px | 60px |
+| Big category banners | stack dọc `aspect-[375/215]` | grid 2 cột `aspect-[3/2]` |
+
+Class dùng chung từ `lib/shared/breakpoints.js`:
+- `PRODUCT_SLIDER_COL_CLASS` — `basis-[calc(50%-6px)] lg:basis-[calc(25%-15px)]`
+- `PRODUCT_CARD_IMAGE_HEIGHT_CLASS` — `aspect-[3/4] lg:aspect-[4/5]` (không fixed height mobile — iPad 2 cột rộng hơn phone)
+- `PRODUCT_CARD_IMAGE_SIZES` — `(max-width: 1023px) calc((100vw - 32px) / 2), …`
+- `CATEGORY_CARD_IMAGE_SIZES` — `(max-width: 1023px) 256px` (Retina 2× cho card 128px)
+- `PAGE_PADDING_X_CLASS` — `px-4 lg:px-[60px]`
+- `BIG_CATEGORY_BANNER_ASPECT_CLASS` — `aspect-[375/215] lg:aspect-[3/2]`
+
+### I. iPad — Bài học bắt buộc (tránh sửa đi sửa lại)
+
+> Các lỗi đã gặp trên iPad (768–1023px): layout đúng nhưng ảnh méo/mờ/sai file.
+
+**1. Cấm `fixed height` trên mobile layout khi width scale theo viewport**
+
+```jsx
+// ✗ SAI — iPad 2 cột ~480px rộng nhưng vẫn 231px cao → ảnh bị ép
+className="h-[231px] lg:h-[420px]"
+className="h-[215px] lg:h-[460px]"
+
+// ✓ ĐÚNG — aspect-ratio scale theo width
+className="aspect-[3/4] lg:aspect-[4/5]"           // ProductCard
+className="aspect-[375/215] lg:aspect-[3/2]"       // BigCategoryBanners
+```
+
+**2. Hero / CategoryHero — dùng `HeroDualImage`, KHÔNG `<picture>` / srcSet desktop**
+
+Phone + iPad (`<1024px`) **chỉ** `mobileImg` — không srcSet gộp desktop (đổi composition).
+Desktop (`≥1024px`) **chỉ** `desktopImg` (`hidden lg:block`).
+
+```jsx
+// components/common/HeroDualImage.js
+// mode="flow"  → HeroSection LCP, CategoryHeroBanner (h-auto)
+// mode="cover" → HeroSlider overlay (object-cover trong container)
+```
+
+```jsx
+// ✗ SAI — browser iPad retina chọn desktop file → sai ảnh
+srcSet={`${mobileImg} 828w, ${desktopImg} 1920w`}
+
+// ✗ SAI — decode sai intrinsic → mờ/vỡ
+<picture><source media="(min-width: 1024px)" /><img width={828} /></picture>
+```
+
+**3. Spec file ảnh hero (design / CMS)**
+
+| Asset | Kích thước khuyến nghị | Dùng khi |
+|-------|-------------------------|----------|
+| `*-mobile.jpg` | **828×621** (home) · **828×460** (category) | Phone |
+| `*-mobile@2x.jpg` hoặc mobile ≥ **1656px** rộng | iPad Retina — **cùng composition mobile** |
+| `*-desktop.jpg` | **1920×822** (home) · **1440×475** (category) | Desktop ≥1024px |
+
+iPad mờ khi chỉ có mobile 828px — **không** swap sang desktop; cần asset mobile @2x.
+
+**4. StoryMenu mobile — scroll gate**
+
+- Dùng `useScrollHeader()` → `scrollDir`: ẩn khi scroll xuống, hiện khi scroll lên.
+- Hydration: `useSyncExternalStore` (`useClientHydrated`) — **không** `setHydrated(true)` trong `useEffect`.
+- Desktop `lg:`: hàng ngang trong flow · Mobile/iPad: `fixed` dưới header + `PromotionBar`.
+
+**5. Client Island (Next.js 16 prerender)**
+
+Chỉ lazy `import()` sau mount cho **tương tác nặng** (Swiper hero slider).
+**Không** lazy Island cho Header, StoryMenu, CategoryToggleMenu — SSR markup ngay (§IX-E).
+
+`HeroSliderIsland` — lazy OK;
+fallback skeleton khớp **mobile layout** (spacer `h-[84px]`, không `md:h-[132px]` trên iPad).
+
+`Header`, `StoryMenu`, `CategoryToggleMenu` — import trực tiếp từ layout/page (SSR content ngay).
+
+### E. Kích thước Touch Target
+
+- **Mobile layout (<1024)**: `min-h-[44px] min-w-[44px]` (iPad = thiết bị cảm ứng)
+- **Desktop (lg+)**: không bắt buộc, tối thiểu ~32px
+
+```
+Nút icon nav:   w-7 h-7 lg:w-9 lg:h-9
+Nút variation:  h-[34px] lg:h-[38px]
+Swatch label:   h-[30px] lg:h-[34px]
+```
+
+### F. Tỉ lệ Image
+
+| Vị trí                  | Mobile layout (<1024) | Desktop (lg+) |
+|-------------------------|------------------------|---------------|
+| Hero banner             | 4:3                    | 16:5          |
+| Product card            | 3:4 (aspect-ratio, scale width) | 4:5           |
+| Category thumbnail      | 128×170 (mẫu cũ)       | 230×320       | Số user mới → §VI-B J |
+
+Hero: dùng `HeroDualImage` — mobile file `<1024px`, desktop file `lg:` (xem §I).
+
+### G. Line-height
+
+- Heading: `leading-tight` hoặc `leading-snug`
+- Body: `leading-normal` hoặc `leading-relaxed`
+- Caption: `leading-none` hoặc `leading-tight`
+
+### H. Checklist trước khi commit một component mới
+
+- [ ] Chỉ 2 tầng: mobile layout (mặc định) + `lg:` desktop — **không** `md:` đổi layout?
+- [ ] iPad (768–1023px) hiển thị giống phone (375px) về cấu trúc, không tier trung gian?
+- [ ] Không `fixed height` trên card/banner mobile layout — dùng `aspect-*` từ `breakpoints.js`?
+- [ ] Hero dùng `HeroDualImage` — iPad không srcSet/picture desktop?
+- [ ] Dùng hằng số `lib/shared/breakpoints.js` nếu là slider/card chuẩn?
+- [ ] Swiper chỉ từ `lg:` — phone + iPad giữ static SSR grid 2 cột?
+- [ ] Skeleton khớp chiều cao content ở mobile layout và desktop?
+- [ ] Đã test 375px · 768px · 1023px · 1024px · 1280px?
+- [ ] Touch target ≥ 44px trên mobile layout?
+- [ ] `sizes` next/image có segment `(max-width: 1023px)` cho phone + iPad?
+
+### J. Coolmate reference sizing — 5 viewport → mở rộng mọi màn hình
+
+> Khi user cung cấp **kích thước render thực tế** đo trên Coolmate tại 5 điểm chuẩn,
+> Cursor **bắt buộc** suy ra spec CSS và ghi vào `lib/shared/breakpoints.js` — không hardcode
+> rải rác trong component.
+
+#### J.1 — Năm viewport tham chiếu (anchor)
+
+| # | Thiết bị / viewport | Width CSS | Ghi chú |
+|---|---------------------|-----------|---------|
+| 1 | iPhone SE | **375px** | Phone nhỏ nhất — baseline mobile |
+| 2 | iPhone 12 Pro | **390px** | Phone phổ biến |
+| 3 | iPad Mini | **768px** | iPad dọc — vẫn **mobile layout** (<1024) |
+| 4 | iPad Air | **820px** | iPad ngang / rộng — vẫn mobile layout |
+| 5 | Desktop | **1024px** viewport | Bắt đầu **desktop layout** (`lg:`) |
+
+User có thể gửi thêm viewport tùy ý (VD 1280, 1440) — coi là điểm bổ sung, không thay 5 anchor.
+
+#### J.2 — Input user (format chuẩn)
+
+User cung cấp **kích thước phần tử render** (w×h px), không phải kích thước file ảnh:
+
+```
+iPhone SE: 161 × 202 px
+iPhone 12 Pro: 169 × 211 px
+iPad Mini: 230 × 288 px
+iPad Air: 248 × 310 px
+Desktop (1024×1440 viewport): 209 × 261 px
+```
+
+Áp dụng cho mọi component: card danh mục, story thumb, banner strip, ô slider, v.v.
+
+#### J.3 — Quy trình Cursor (bắt buộc, theo thứ tự)
+
+**Bước 1 — Kiểm tra aspect ratio tại 5 điểm**
+
+```
+ratio = width / height   (làm tròn 3 chữ số)
+```
+
+| Nếu 5 ratio… | Hành động |
+|--------------|-----------|
+| Gần nhau (lệch ≤ ~3%) | **Một** `aspect-[W/H]` chung cho mobile layout — dùng cặp “sạch” gần nhất (VD 4/5, 3/4, 375/400) |
+| Mobile khác desktop (phone portrait vs desktop strip) | **Hai** aspect: mặc định `<1024` + `lg:` — ghi rõ ngoại lệ trong spec |
+| Full-bleed banner (width ≈ viewport) | Aspect từ điểm full-width (VD SE 375×400) + điểm strip iPad/desktop |
+
+**Bước 2 — Không hardcode width/height px trên mobile layout**
+
+```
+✗ className="w-[161px] h-[202px]"           // phone OK, iPad vỡ scale
+✗ className="h-[202px] lg:h-[261px]"        // fixed height — §VI-B I.1 cấm
+
+✓ aspect-[4/5] w-full                         // height scale theo width
+✓ w-[calc(...)] chỉ khi grid/slider cần basis cố định — vẫn kèm aspect
+```
+
+**Bước 3 — Suy luận viewport giữa các anchor**
+
+Mobile layout (`<1024`): **không** thêm breakpoint `md:` cho layout (trừ ngoại lệ §J.5).
+Kích thước giữa 375 ↔ 820 **tự scale** nhờ aspect-ratio + width container:
+
+```
+height(viewport W) ≈ W_element × (H_ref / W_ref)
+```
+
+VD aspect 4/5, card full half-grid trên 12 Pro (~169px wide) → ~211px cao — khớp Coolmate
+mà không cần breakpoint riêng cho 390px.
+
+**Bước 4 — Desktop (`lg:` ≥1024)**
+
+- Dùng số đo desktop user cung cấp làm **intrinsic** (`width`/`height` prop hoặc `lg:w-[…]`).
+- Nếu desktop là layout khác (hàng ngang, card nhỏ hơn mobile): tách `*_DESKTOP_*` trong spec.
+- Typography/spacing desktop: thang §VI-B B–C (≈ mobile × 1.25–1.5) — **không** copy 1:1 px phone.
+
+**Bước 5 — Ghi spec vào `lib/shared/breakpoints.js`**
+
+```js
+/**
+ * [Component] — Coolmate reference sizing (§VI-B J).
+ * | Viewport   | Render (w×h)  |
+ * | SE 375     | 161 × 202     |
+ * | 12 Pro 390 | 169 × 211     |
+ * | iPad 768   | ~230 × ~288   | scale aspect, không fixed
+ * | iPad 820   | 248 × 310     |
+ * | Desktop    | 209 × 261     |
+ */
+export const EXAMPLE_CARD_IMAGE_SPEC = {
+  mobile: { w: 161, h: 202 },      // intrinsic / sizes — anchor SE hoặc 12 Pro
+  desktop: { w: 209, h: 261 },
+  aspectClass: 'aspect-[4/5]',      // 161/202 ≈ 0.797 → 4/5
+  widthClass: 'w-full …',          // optional — grid/slider basis
+};
+export const EXAMPLE_CARD_IMAGE_SIZES = '…'; // khớp layout thực — §VI-C E
+```
+
+Component **import spec** — không duplicate magic number.
+
+**Bước 6 — Skeleton + test**
+
+- Skeleton cùng `aspectClass` / `widthClass` với content thật (§VI-C B).
+- Test bắt buộc: **375 · 390 · 768 · 820 · 1024 · 1280** — so sánh DevTools với bảng user.
+
+#### J.4 — Ví dụ worked (card ~4:5)
+
+Input user (category/story thumb):
+
+| Viewport | Coolmate (w×h) | ratio |
+|----------|----------------|-------|
+| SE 375 | 161 × 202 | 0.797 |
+| 12 Pro 390 | 169 × 211 | 0.801 |
+| iPad Mini 768 | 230 × 288 | 0.799 |
+| iPad Air 820 | 248 × 310 | 0.800 |
+| Desktop 1024 | 209 × 261 | 0.801 |
+
+→ Aspect thống nhất **4:5** (`aspect-[4/5]`). Mobile layout: scale width, không fixed height.
+→ Desktop `lg:`: `lg:w-[209px]` (hoặc basis trong hàng ngang) + cùng aspect / intrinsic 209×261.
+
+#### J.5 — Ngoại lệ đã biết (ghi rõ trong spec, không áp dụng mù)
+
+| Component | Ngoại lệ | Lý do |
+|-----------|----------|-------|
+| `CategoryHeroBanner` | `md:` (768+) dùng ảnh desktop strip | Coolmate: iPad hiện strip ngang, không portrait phone |
+| `HeroDualImage` home | `lg:` swap ảnh | Phone + iPad cùng mobileImg đến 1023px |
+| Full-bleed banner | aspect từ width viewport | SE 375×400, strip 820×256 — xem `CATEGORY_HERO_IMAGE_SPEC` |
+
+Mọi ngoại lệ **phải** comment `§VI-B J.5` trong `breakpoints.js`.
+
+#### J.6 — Anti-patterns
+
+```
+✗ Copy 5 cặp px vào 5 media query riêng
+✗ Dùng md: đổi layout card/grid vì có số iPad Mini vs Air khác nhau
+✗ Fixed height trên mobile layout khi width scale (§VI-B I.1)
+✗ Bỏ qua desktop anchor — chỉ scale từ phone
+✗ Số đo Coolmate cũ trong §D (128×170…) override số user mới cùng component — user mới thắng
+✗ Không cập nhật skeleton / sizes sau khi đổi spec
+```
+
+#### J.7 — Checklist khi user gửi bảng kích thước Coolmate
+
+- [ ] Đã tính ratio 5 điểm và chọn aspect / dual-aspect?
+- [ ] Spec ghi trong `lib/shared/breakpoints.js` + JSDoc component?
+- [ ] Mobile layout: `aspect-*`, không fixed height?
+- [ ] Desktop: `lg:` riêng nếu layout/số đo khác?
+- [ ] Có ngoại lệ `md:`? → document §J.5?
+- [ ] Skeleton + `sizes` + test 375/390/768/820/1024/1280?
+
+## VI-C. PAGESPEED INSIGHTS & CORE WEB VITALS (BẮT BUỘC)
+
+> Mục tiêu: Score ≥ 90 trên cả Mobile và Desktop.
+> Ba chỉ số cốt lõi Google đo: LCP, CLS, INP.
+
+---
+
+### A. LCP — Largest Contentful Paint (Mục tiêu: < 2.5s)
+
+LCP là thời gian xuất hiện phần tử lớn nhất trong viewport (thường là hero image).
+
+**Quy tắc bắt buộc:**
+- Hero image (ảnh lớn nhất above-the-fold) **PHẢI** có `priority` prop → Next.js tự thêm `<link rel="preload">`
+- Chỉ dùng `priority` cho 1–2 ảnh đầu tiên — không spam, gây phản tác dụng
+- Ảnh `above-the-fold` dùng `loading="eager"` (mặc định khi có `priority`)
+- Ảnh `below-the-fold` KHÔNG dùng `priority` → lazy load tự động
+- `sizes` attribute phải **chính xác** (sai lệch > 20% → browser tải ảnh sai kích thước):
+  ```
+  Hero full-width:  sizes="100vw"
+  Card mobile 2 cột: sizes="(max-width: 767px) calc(50vw - 16px), (max-width: 1023px) calc(33vw - 16px), calc(min(100vw,1440px)/4 - 40px)"
+  Hoặc dùng PRODUCT_CARD_IMAGE_SIZES từ lib/shared/breakpoints.js
+  ```
+- Dùng `quality={90}` cho hero, `quality={85}` cho thumbnails
+- Next.js tự convert sang WebP/AVIF — không cần làm thủ công
+
+---
+
+### B. CLS — Cumulative Layout Shift (Mục tiêu: < 0.1)
+
+CLS xảy ra khi phần tử thay đổi vị trí sau khi render (ảnh không có kích thước, font swap, dynamic content chèn vào).
+
+**Quy tắc bắt buộc:**
+- Mọi `<Image>` phải có `fill` + wrapper có explicit height, HOẶC có `width` + `height` prop
+- **KHÔNG** để ảnh render mà không biết trước kích thước — gây CLS nghiêm trọng
+- Skeleton loader (loading.js) phải có **cùng kích thước** với nội dung thật:
+  ```jsx
+  // ✓ Đúng — skeleton cùng chiều cao với content
+  <div className="aspect-[3/4] lg:aspect-[4/5] bg-gray-200 animate-pulse rounded-xl" />
+  // ✗ Sai — skeleton không có chiều cao cố định
+  <div className="bg-gray-200 animate-pulse" />
+  ```
+- Font: dùng `next/font` (tự động `font-display: swap` + preload) — **KHÔNG** import font từ Google CDN
+- Fixed header / sticky element phải có kích thước cố định, không thay đổi theo scroll
+- `will-change-transform` cho phần tử animate — báo browser tạo composite layer trước
+- Spacer div phải tương đương chiều cao header để tránh content jump
+
+---
+
+### C. INP — Interaction to Next Paint (Mục tiêu: < 200ms)
+
+INP đo thời gian từ khi user tương tác đến khi trang phản hồi visual.
+
+**Quy tắc bắt buộc:**
+- Scroll listener PHẢI dùng `{ passive: true }` — không block scroll thread
+- Scroll handler PHẢI wrap trong `requestAnimationFrame` — không gọi trực tiếp
+- Một listener duy nhất cho nhiều component (singleton pattern) — không nhân bản
+- Animation CHỈ dùng `transform` và `opacity` — không dùng `top/left/width/height` trong transition:
+  ```
+  ✓ transition-[transform,opacity]   → GPU-accelerated, zero layout cost
+  ✗ transition-[top,height,padding]  → gây layout recalculation mỗi frame
+  ```
+- Heavy component (chart, map, rich text editor, Swiper, PDF viewer...) PHẢI dùng `dynamic()` với `ssr: false`
+- Debounce input handler ≥ 300ms, không gọi API trực tiếp trong `onChange`
+- Không dùng `useLayoutEffect` nếu không thực sự cần sync DOM measurement
+
+---
+
+### D. JavaScript Bundle
+
+- Ưu tiên Server Components — chỉ dùng `'use client'` khi THỰC SỰ cần state/browser API
+- `dynamic()` cho thư viện nặng (Swiper, charts, editors):
+  ```js
+  const HeavyComponent = dynamic(() => import('./HeavyComponent'), {
+    ssr: false,
+    loading: () => <Skeleton />,
+  });
+  ```
+- Không import toàn bộ thư viện khi chỉ cần 1 function:
+  ```js
+  // ✓ Tree-shakable
+  import { format } from 'date-fns/format';
+  // ✗ Import cả bundle
+  import * as dateFns from 'date-fns';
+  ```
+- Zustand store: dùng selector để tránh re-render không cần thiết
+
+---
+
+### E. next/image — Checklist đầy đủ
+
+Mỗi `<Image>` component phải đủ các prop sau:
+
+| Prop        | Bắt buộc | Ghi chú                                               |
+|-------------|----------|-------------------------------------------------------|
+| `src`       | ✓        | Path tuyệt đối hoặc URL từ domain whitelist           |
+| `alt`       | ✓        | Mô tả nội dung ảnh (không để rỗng với ảnh nội dung)  |
+| `fill` hoặc `width`+`height` | ✓ | Một trong hai, không bỏ |
+| `sizes`     | ✓ (với fill) | Chính xác với layout thực tế                     |
+| `quality`   | Khuyến nghị | 85–90 cho product, 80 cho background             |
+| `priority`  | Hero only | Chỉ ảnh LCP candidate                               |
+
+---
+
+### F. Checklist PageSpeed trước khi commit
+
+- [ ] Hero image có `priority` prop?
+- [ ] Tất cả `<Image>` có `sizes` chính xác?
+- [ ] Skeleton loader cùng kích thước với content thật?
+- [ ] Scroll listener dùng `{ passive: true }` + RAF?
+- [ ] Animation chỉ dùng `transform`/`opacity`, không dùng layout properties?
+- [ ] Heavy lib (Swiper, chart...) dùng `dynamic()` với `ssr: false`?
+- [ ] Font dùng `next/font`, không import từ Google CDN trực tiếp?
+- [ ] Không có `<Image>` thiếu `width`/`height` hoặc `fill`?
+- [ ] SSR static và client version của cùng component dùng cùng `quality` + `sizes`? (cache consistency)
+- [ ] Không dùng `hidden` để ẩn SSR layer khi swap — dùng `invisible` thay thế?
+- [ ] Client overlay layer không thay đổi positioning (luôn `absolute inset-0`)?
+- [ ] Không có manual preload link cho raw URL khi dùng Next.js Image optimization?
+
+---
+
+## VI-D. NHẤT QUÁN GIAO DIỆN — UI CONSISTENCY (BẮT BUỘC)
+
+> Mục tiêu: Cùng một **chức năng / vai trò / luồng quản lý** phải trông và
+> hoạt động giống nhau trên mọi trang. Tránh “mỗi nơi một kiểu” — gây mất thời
+> gian cho dev và đặc biệt khó cho người mới dùng.
+
+### A. Nguyên tắc cốt lõi
+
+1. **Tìm pattern có sẵn trước khi thiết kế mới** — đọc component/page tương đương
+   trong codebase (VD: danh sách sản phẩm category A → tham chiếu category B).
+2. **Tái sử dụng component dùng chung** — ưu tiên `components/common/`,
+   `components/ui/`, `components/product/` thay vì viết layout/action riêng lẻ.
+3. **Một pattern = một component** — filter bar, product card, slider nav, empty
+   state, pagination… chỉ có **một** implementation chuẩn; page mới **compose** lại,
+   không fork CSS/layout khác biệt.
+4. **Cùng hành vi → cùng vị trí UI** — nút CTA chính, link phụ, breadcrumb, toast
+   sau lưu… đặt cùng chỗ trên các trang cùng loại.
+
+### B. Nhóm pattern phải đồng nhất
+
+| Nhóm chức năng | Phải giống nhau giữa các trang | Ghi chú |
+|----------------|----------------------------------|---------|
+| **Danh sách** (category, search, collection) | Grid/card density, filter/sort vị trí, skeleton, empty state, pagination/infinite scroll | Cùng `ProductCard` / `ProductSlider` |
+| **Chi tiết** (product, blog, policy…) | Gallery trái/phải, tên + giá + CTA, block variation, block mô tả | Cùng hierarchy chữ (VI-A) |
+| **Form** (profile, checkout, contact) | Label, error message, nút Submit/Hủy, loading/disabled state | react-hook-form + cùng class input |
+| **Hành động chính** | Primary CTA pill: `PRIMARY_CTA_BTN_*` (`brand-accent-deep`); chip active: `brand-primary` | Luồng outline §VI-A §C |
+| **Thông báo** | Toast success/error, inline validation — cùng copy tone và vị trí | Không trộn alert custom + toast khác style |
+| **Modal / drawer** | Nút đóng, overlay, title, footer actions | Một component base (Sheet/Dialog) |
+| **Navigation cùng vai trò** | Category menu, story menu, hero nav — cùng kiểu chip/tab/active state | `CategoryToggleMenu`, `StoryMenu`… |
+
+### C. Copy & nhãn (tiếng Việt)
+
+- Cùng **từ ngữ** cho cùng hành động trên toàn site:
+  - Thêm giỏ: **“Thêm vào giỏ”** (không đổi “Mua ngay” / “Chọn mua” tùy trang)
+  - Xem thêm: **“Xem tất cả”** hoặc **“Khám phá thêm”** — chọn một, dùng xuyên suốt
+  - Lỗi mạng: cùng câu fallback, không mỗi page một kiểu
+- Label form: **Danh từ + dấu * nếu bắt buộc** — thống nhất (“Số lượng *”, không “Qty”).
+- Trạng thái loading: **“Đang tải…”** / **“Đang xử lý…”** — không trộn “Loading…”.
+
+### D. Layout & spacing — cùng “khung” trang
+
+```
+Trang danh sách chuẩn:
+  Hero/category banner (nếu có) → cùng chiều cao & typography
+  → Filter/chip (nếu có) → cùng vị trí dưới hero
+  → Grid sản phẩm → cùng gap, cùng card component
+  → CTA phụ (slider khác) → cùng section rhythm (white / brand-gray)
+
+Trang chi tiết chuẩn:
+  Breadcrumb (nếu có) → Gallery + info (2 cột desktop) → Tabs/sections mô tả
+  → Sản phẩm liên quan → cùng ProductSlider như trang chủ
+```
+
+- Container ngang: `px-4 md:px-8 lg:px-[60px]`, max-width giống header/footer.
+- Section dọc: luân phiên nền theo VI-A §G — **không** tự chọn nền ngẫu nhiên mỗi page.
+
+### D.1. Marketing page — section rhythm (chuẩn trang chủ)
+
+> Nguồn sự thật: `lib/shared/breakpoints.js`. Page mới **compose** token — không copy padding lẻ.
+
+| Block | Token | Nền | Ghi chú |
+|-------|-------|-----|---------|
+| CategoryToggleMenu (home) | `CATEGORY_TOGGLE_MENU_SECTION_CLASS` | white | Có tab Hạt/Sữa |
+| StoryMenu desktop L1 | `STORY_STRIP_DESKTOP_L1_SECTION_CLASS` | `#f2f2f2` | Chỉ `lg+` · mobile giữ trắng |
+| CategoryToggleMenu L1 (`isPage`) | `CATEGORY_L1_SUBCATEGORY_SECTION_CLASS` | mobile: white + `border-b` full-width · desktop: `#f2f2f2` | Hàng card danh mục con |
+| BigCategoryBanners | `BIG_CATEGORY_BANNERS_SECTION_CLASS` | white | Chỉ home |
+| Product slider (trắng) | `MARKETING_PRODUCT_SLIDER_SECTION_WHITE_CLASS` | white | Home hạt |
+| Product slider L1 badge | `CATEGORY_L1_BADGE_PRODUCT_SLIDER_SECTION_CLASS` | white | mobile pt 24px · lg py 64px |
+| Product slider (xám) | `MARKETING_PRODUCT_SLIDER_SECTION_GRAY_CLASS` | brand-gray | Home sữa — luân phiên |
+
+**Danh mục cấp 1** (`/hat-dinh-duong`, `/sua-hat-organic`):
+`MarketingTopSection` (hero + story + gray subcategory box) → `CategoryBadgeProductSection` (slider trắng).
+
+**Skeleton / loading.js:** cùng token section với content thật (`CategoryToggleMenuSkeleton` nhận `isPage`).
+
+### E. Quy trình khi làm tính năng / page mới
+
+1. Liệt kê trang **tương đương** đã có (cùng vai trò user).
+2. Copy **cấu trúc layout + component list**, chỉ đổi data/copy.
+3. Nếu thiếu component dùng chung → **tách ra `components/common/`** rồi refactor
+   trang cũ dùng chung (tránh để hai bản song song).
+4. Review nhanh: “User đã biết trang A thì mở trang B có phải học lại không?”
+
+### F. Anti-patterns — KHÔNG làm
+
+```
+✗ Trang category A: card 2 cột + nút tròn; category B: card 3 cột + nút vuông
+✗ Trang list: filter dropdown; trang list khác: filter sidebar khác style
+✗ Product detail trang A: CTA sticky bottom; trang B: CTA inline giữa mô tả
+✗ Mỗi form một kiểu input border-radius / focus ring khác nhau
+✗ Tự viết modal mới thay vì dùng component overlay đã có
+✗ Hardcode layout one-off khi đã có ProductCard / ProductSlider / HeroSection
+```
+
+### G. Checklist UI consistency trước khi commit
+
+- [ ] Đã tìm và tham chiếu page/component **cùng vai trò** trong repo?
+- [ ] Dùng lại component dùng chung thay vì duplicate markup/CSS?
+- [ ] CTA / link / label dùng **cùng từ ngữ** với trang tương đương?
+- [ ] Button/input/badge follow đúng luồng màu & typography (VI, VI-A, VI-B)?
+- [ ] Empty state + skeleton **cùng kích thước & style** với trang tương tự?
+- [ ] Primary action chỉ **một điểm nhấn** `brand-primary` trong vùng đó (VI-A §D)?
+- [ ] Mobile + desktop: cùng thứ tự ưu tiên nội dung như các trang cùng loại?
+
+---
+
+## IX. PROGRESSIVE ENHANCEMENT — SSR STATIC + DYNAMIC CLIENT
+
+> Đây là pattern phổ biến nhất trong dự án: SSR render nội dung tĩnh ngay lập tức,
+> sau đó dynamic import thêm interactivity (Swiper, chart...).
+> SAI pattern này = giật layout + LCP xấu. PHẢI làm đúng theo template dưới.
+
+### A. Quy tắc bất biến (vi phạm → giật/CLS ngay)
+
+**1. KHÔNG BAO GIỜ dùng `hidden` (display:none) để ẩn SSR layer khi client ready.**
+- `hidden` = layout collapse → container co lại → client layer phình ra = **giật**
+- Dùng `invisible` (visibility:hidden) → phần tử vẫn chiếm không gian → không giật
+
+**2. Client layer PHẢI LUÔN là `absolute inset-0` — không bao giờ vào document flow.**
+- Nếu client layer chuyển từ `absolute` → `relative`, nó đột ngột chiếm không gian trong flow = **giật**
+- Fix: client layer là overlay (absolute) suốt vòng đời component
+
+**3. Chỉ dùng `opacity` để chuyển đổi — không dùng `visibility`/`display` trên client layer.**
+
+```jsx
+// ✓ ĐÚNG — template chuẩn
+<div className="relative">
+  {/* SSR — luôn trong flow, chỉ invisible khi client ready */}
+  <div className={cn(ready && 'invisible')} aria-hidden={ready}>
+    {children}
+  </div>
+
+  {/* Client — luôn absolute, không bao giờ thay đổi positioning */}
+  <div className={cn(
+    'absolute inset-0 transition-opacity duration-200',
+    ready ? 'opacity-100' : 'opacity-0 pointer-events-none',
+  )}>
+    <DynamicClientComponent onReady={() => setReady(true)} />
+  </div>
+</div>
+
+// ✗ SAI — gây giật khi swap
+<div className={cn(ready && 'hidden')}>       {/* ← hidden gây collapse */}
+  {children}
+</div>
+<div className={cn(!ready ? 'absolute invisible' : 'relative')}> {/* ← thay đổi position = giật */}
+  <DynamicClientComponent />
+</div>
+```
+
+---
+
+### B. Image URL Consistency — CỰC KỲ QUAN TRỌNG cho LCP
+
+Khi SSR static component và client component cùng render một ảnh, chúng **phải tạo ra cùng URL**.
+Nếu khác URL → browser **không reuse cache** → client phải tải lại ảnh từ đầu → **LCP tăng vọt**.
+
+**Nguyên nhân URL khác nhau:**
+
+| SSR Static | Client | Kết quả |
+|-----------|--------|---------|
+| `unoptimized` (raw URL) | không `unoptimized` (Next.js optimize) | **URL khác → no cache** |
+| `quality={85}` | `quality={90}` | **URL khác → no cache** |
+| `sizes="A"` | `sizes="B"` | **URL khác → no cache** |
+
+**Quy tắc bắt buộc:**
+- SSR static component và client component render cùng ảnh **PHẢI** dùng cùng `quality`, cùng `sizes`, cùng `unoptimized`
+- Ưu tiên: **KHÔNG dùng `unoptimized`** cho cả hai → Next.js optimization, cùng URL `/_next/image?...`
+- Nếu bắt buộc dùng `unoptimized` (CDN ngoài), dùng cho CẢ HAI
+- `quality` chuẩn cho thumbnail: **85** (không dùng 90 ở một nơi và 85 ở nơi khác)
+
+```jsx
+// ✓ ĐÚNG — cùng quality, cùng URL được cache
+// ProductCardStatic (SSR):
+<Image src={src} quality={85} sizes="..." fill ... />
+// ProductCard (Client):
+<Image src={src} quality={85} sizes="..." fill ... />
+
+// ✗ SAI — khác quality = URL khác = no cache reuse
+// ProductCardStatic (SSR):
+<Image src={src} quality={85} unoptimized ... />
+// ProductCard (Client):
+<Image src={src} quality={90} ... />        // URL khác!
+```
+
+---
+
+### C. Manual Preload Link — Bẫy thường gặp
+
+`<link rel="preload" as="image" href="/images/abc.jpg" />` chỉ hữu ích khi ảnh được serve ở **đúng URL đó**.
+
+Next.js Image với optimization serve ảnh tại `/_next/image?url=%2Fimages%2Fabc.jpg&w=828&q=85` — **hoàn toàn khác** raw URL.
+
+```jsx
+// ✗ SAI — preload raw URL nhưng Image serve optimized URL → browser tải 2 lần
+<link rel="preload" href="/images/product-1.jpg" as="image" />
+<Image src="/images/product-1.jpg" quality={85} sizes="..." />
+
+// ✓ ĐÚNG — dùng priority prop, Next.js tự thêm <link rel="preload"> đúng URL
+<Image src="/images/product-1.jpg" quality={85} sizes="..." priority />
+```
+
+**Chỉ dùng manual preload link khi:**
+- Ảnh render bằng `<img>` thuần (không qua Next.js Image) — **hero hiện tại** (`HeroSection`)
+- Ảnh là `unoptimized` (URL thực = URL trong preload)
+
+---
+
+### D. Skeleton Loader — phải khớp exact dimensions
+
+Loading skeleton CỦA MỌI component phải có **cùng chiều cao** với component thật.
+Nếu khác → CLS khi nội dung load xong.
+
+```jsx
+// ✓ Skeleton đúng — cùng aspect ProductCard
+<div className="flex gap-3">
+  {[...Array(4)].map((_, i) => (
+    <div key={i} className="flex-shrink-0 w-[calc(50%-6px)] lg:w-[calc(25%-15px)]">
+      <div className="aspect-[3/4] lg:aspect-[4/5] bg-gray-200 animate-pulse rounded-xl" />
+      <div className="h-4 bg-gray-200 animate-pulse rounded mt-2 mx-2" />
+    </div>
+  ))}
+</div>
+
+// ✗ Skeleton sai — không có chiều cao cố định
+<div className="bg-gray-200 animate-pulse rounded-xl" />
+```
+
+---
+
+### E. Hero banner — LCP + streaming (KHÔNG block page shell)
+
+> **Bài học thực tế:** `await getActiveBanners()` ở `page.js` cải thiện LCP metric
+> nhưng **chặn toàn bộ HTML shell** → cảm giác load chậm hơn. Đúng chuẩn: shell tức thì
+> + hero fallback LCP + API stream sau.
+
+**Luồng bắt buộc (trang có hero API):**
+
+```
+page.js (sync, KHÔNG await banner)
+  └─ HeroSectionBlock
+       ├─ HeroSectionSkeleton  → ảnh fallback /public + priority (LCP candidate)
+       └─ Suspense fallback={null}
+            └─ HeroSectionAsync overlay → GET /banner/public, absolute inset-0
+```
+
+**File tham chiếu:** `HeroSectionBlock.js`, `HeroSectionSkeleton.js`,
+`lib/banners/heroFallback.js`.
+
+| Quy tắc | ✓ Đúng | ✗ Sai |
+|---------|--------|-------|
+| Fetch banner | `HeroSectionAsync` trong `<Suspense>` | `await getActiveBanners()` ở page root |
+| Skeleton hero | `HeroDualImage` fallback + `priority` | Khối xám `bg-gray-200 animate-pulse` |
+| Overlay API | `absolute inset-0`, `mode="cover"`, không `priority` | Thay thế/unmount shell → CLS + LCP nhảy |
+| Category menu | Import `'use client'` trực tiếp (SSR markup) | Lazy `import()` sau mount cho **content** |
+| Ảnh category | `quality={85}`, lazy mặc định, không preload on mount | `unoptimized` + `new Image()` preload 8 ảnh |
+
+**Client Island (§VI-B §I.5) — chỉ lazy cho tương tác nặng:**
+
+| Island | Lazy OK? | Lý do |
+|--------|----------|-------|
+| `HeroSliderIsland` | ✓ | Swiper overlay — static hero đã LCP |
+| `CategoryToggleMenu`, `StoryMenu`, `Header` | ✗ | Content SSR ngay — lazy gây shell trắng/xám khi reload |
+| Product slider client overlay | ✓ | SSR static grid đã có (§ProductCardStatic) |
+
+**Anti-pattern LCP đã gặp trên home:**
+
+```
+✗ CategoryToggleMenuIsland lazy import → ảnh category paint trước hero skeleton xám
+✗ await banner ở page → TTFB chậm, mọi section chờ API
+✗ Hero Suspense fallback xám → không có LCP candidate → Lighthouse chọn category card
+✗ preloadTabImages() on mount → tranh bandwidth với hero priority
+```
+
+**Checklist hero trước commit:**
+
+- [ ] Page sync — hero qua `HeroSectionBlock`, không `await getActiveBanners`?
+- [ ] `HeroSectionSkeleton` dùng `getHeroFallbackSlides(placement)` + `priority`?
+- [ ] API overlay `overlay` prop — `cover`, không `priority`?
+- [ ] CategoryToggleMenu SSR trực tiếp, ảnh `quality={85}`?
+- [ ] DevTools Performance: LCP element = hero `<img>` (HeroDualImage), không phải category card?
+
+---
+
+## X. SWIPER & THIRD-PARTY SLIDER RULES
+
+### A. Anti-patterns bắt buộc tránh
+
+**1. KHÔNG kết hợp `autoHeight` + `loop={true}`**
+- Swiper với `loop` nhân bản slides → `autoHeight` không tính được đúng chiều cao → container phình/xẹp
+
+**2. KHÔNG viết CSS override `height: auto !important` hoặc `height: 100% !important` cho Swiper internals**
+- Ghi đè CSS Swiper bằng `!important` gây xung đột với Swiper's internal height calculation
+- Dùng Swiper props (`autoHeight`, `centeredSlides`...) thay vì hack CSS
+
+**3. KHÔNG để Swiper container tự tính chiều cao khi có `loop`**
+- Giải pháp: wrapper bên ngoài có explicit height (từ `<img>` tự nhiên hoặc fixed height)
+
+**4. KHÔNG import toàn bộ Swiper**
+```js
+// ✗ Sai
+import Swiper from 'swiper/bundle';
+
+// ✓ Đúng — chỉ import modules dùng
+import { Swiper, SwiperSlide } from 'swiper/react';
+import { Autoplay, Navigation, A11y } from 'swiper/modules';
+import 'swiper/css';
+```
+
+### B. Template Swiper chuẩn (Hero / Product Slider)
+
+```jsx
+// Hero — height từ static <img> bên ngoài, Swiper là overlay absolute
+<section className="relative w-full overflow-hidden leading-[0]">
+  {/* Ảnh LCP luôn trong document flow → quyết định chiều cao section */}
+  <HeroDualImage mobileImg={...} desktopImg={...} mode="flow" priority />
+  <div className="absolute inset-0">
+    <Swiper ...>
+      <SwiperSlide className="!h-full">
+        <HeroDualImage ... mode="cover" />
+      </SwiperSlide>
+    </Swiper>
+  </div>
+</section>
+```
+
+### C. Hydration CLS — Header & Scroll-based Components
+
+Component phụ thuộc scroll state (Header sticky, back-to-top...) phải **gate bằng `hydrated` flag**
+để tránh mismatch giữa SSR HTML và client state:
+
+```jsx
+// ✗ Sai — SSR render với isScrolled=false, hydrate với isScrolled=true → CLS
+const [isScrolled, setIsScrolled] = useState(false);
+<header className={cn(isScrolled && 'shadow-md bg-white')}>
+
+// ✓ Đúng — useSyncExternalStore, không setState trong useEffect
+function useClientHydrated() {
+  return useSyncExternalStore(() => () => {}, () => true, () => false);
+}
+const hydrated = useClientHydrated();
+<header className={cn(hydrated && isScrolled && 'shadow-md bg-white')}>
+```
+
+---
+
+### D. Checklist trước khi commit component có dynamic import
+
+- [ ] SSR static layer dùng `invisible` (không phải `hidden`) khi client ready?
+- [ ] Client layer luôn `absolute inset-0`, không thay đổi positioning?
+- [ ] SSR static và client render cùng ảnh có cùng `quality` + `sizes`?
+- [ ] Không có manual `<link rel="preload">` cho raw URL khi dùng Next.js Image optimization?
+- [ ] Skeleton có đúng chiều cao với component thật?
+- [ ] Swiper không dùng `autoHeight` + `loop` cùng lúc?
+- [ ] Không có CSS override `!important` cho Swiper height?
+
+---
+
+## VII. SECURITY & ERROR HANDLING — CHUẨN PRODUCTION
+
+> Backend tipjs là lớp bảo mật thật (`x-api-key`, JWT, rate limit). FE bổ sung lớp UX
+> — không lộ secret, không tin input client, cookie an toàn.
+
+### A. Biến môi trường
+
+```
+NEXT_PUBLIC_API_URL=     # ✓ Public — base URL tipjs (VD: http://localhost:3055/api/v1)
+NEXT_PUBLIC_SITE_URL=    # ✓ Public — canonical site (SEO, OG, sitemap)
+API_KEY=                 # ✗ Server-only — BẮT BUỘC mọi request tipjs
+```
+
+- Tạo `.env.example` (keys rỗng) — commit template, **không** commit `.env.local`.
+- Production: `getServerEnv()` throw nếu thiếu `API_KEY` hoặc `NEXT_PUBLIC_API_URL`.
+- **Không** prefix `NEXT_PUBLIC_` cho bất kỳ secret nào.
+
+### B. Cookie & session — user storefront
+
+Cookie **httpOnly** cho token — không đọc JWT từ `document.cookie` trên client.
+
+| Cookie | Mục đích | httpOnly | maxAge (khớp tipjs) |
+|--------|----------|----------|---------------------|
+| `user_token` | Access JWT | ✓ | 2 ngày |
+| `user_refresh` | Refresh JWT | ✓ | 7 ngày |
+| `user_client_id` | `x-client-id` | ✓ | 7 ngày |
+
+```js
+// lib/auth/sessionCookies.js — pattern (copy admin, đổi tên cookie)
+export const ACCESS_COOKIE_MAX_AGE = 60 * 60 * 24 * 2;
+export const REFRESH_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
+
+export function buildSessionCookieOptions(maxAge) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge,
+  };
+}
+```
+
+**Login:** `loginAction` → `POST /auth/user/login` → set 3 cookie trên server → `redirect(from)`.
+
+**Logout:** Server Action → `POST /auth/user/logout` → xóa cookie → redirect home.
+
+**Refresh:** `lib/auth/refreshAccessToken.js` — header `refreshtoken` (lowercase), không dùng
+`Authorization` cho refresh. Chỉ gọi từ `lib/api/client.js` server-side.
+
+**Guest cart (giai đoạn sau):** nếu cần cart khách — dùng cookie riêng hoặc localStorage chỉ
+cho `skuId` tạm; merge khi login qua Server Action — không lưu token trong localStorage.
+
+### C. Route bảo vệ (storefront)
+
+- Dùng `proxy.js` (Next.js 16) hoặc check session trong layout `(checkout)` / `(auth)`.
+- **Không** chỉ ẩn nút — trang `/checkout` phải redirect nếu chưa login.
+- Forward pathname qua header cho Server Component guard (pattern admin `x-pathname`).
+
+### D. Server Actions & form
+
+- Mọi mutation: Zod validate trong action + `requireUserSession()` khi cần auth.
+- Không expose message/stack backend — copy tiếng Việt thân thiện.
+- Checkout: validate địa chỉ, SĐT VN, quantity max — server-side bắt buộc.
+- Rate limit login: tipjs trả **429** — hiển thị "Quá nhiều lần thử, thử lại sau 15 phút".
+
+### E. XSS & render HTML
+
+- Mặc định: text node React (tự escape).
+- `dangerouslySetInnerHTML` với mô tả SP/blog → **bắt buộc** sanitize (DOMPurify) server hoặc client.
+- Không render URL `javascript:` từ `banner_link` — validate `https?://` hoặc path nội bộ `/`.
+
+### F. Security headers (`next.config.mjs`)
+
+Copy pattern `greenmate_admin/next.config.mjs`:
+
+- `Content-Security-Policy` — `connect-src` gồm origin API; `img-src` + Cloudinary
+- `X-Frame-Options: DENY`
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `Strict-Transport-Security` — chỉ production
+
+### G. Upload (avatar, review ảnh — giai đoạn sau)
+
+- Chỉ qua Server Action `lib/actions/upload.js`
+- Validate MIME (`image/jpeg`, `png`, `webp`) + max 5MB server-side
+- Không upload trực tiếp từ browser tới Cloudinary với secret
+
+### H. Error boundaries & logging
+
+- Mọi route commerce quan trọng: `error.js` + message tiếng Việt + nút thử lại.
+- `console.log` sensitive (token, email, SĐT) — cấm production; guard `NODE_ENV`.
+- `useReportWebVitals` (§XV) — gửi analytics production, không log PII.
+
+### I. Checklist bảo mật trước deploy
+
+- [ ] `API_KEY` server-only, production throw nếu thiếu?
+- [ ] Cookie session `httpOnly` + `secure` (prod) + `sameSite: lax`?
+- [ ] Không gọi `lib/api` từ Client Component?
+- [ ] Server Actions có Zod + session check?
+- [ ] CSP + security headers trong `next.config.mjs`?
+- [ ] `.env.example` đầy đủ?
+- [ ] Không `NEXT_PUBLIC_*` cho secret?
+- [ ] Link banner/product validate trước khi render `<a href>`?
+
+## VIII. LƯU Ý QUAN TRỌNG CHO CURSOR
+
+- Hiện tại tập trung phát triển giao diện và chức năng chính.
+- Khi nối API: **đọc §IV + §VII + §XVIII trước** — không bỏ qua foundation layer.
+- Sử dụng placeholder text và hình ảnh tạm thời cho giao diện (chỉ đến khi API sẵn).
+- Luôn hỏi lại nếu requirement chưa rõ.
+- **UI consistency (VI-D):** trước khi thiết kế page/component mới, tìm pattern
+  tương đương trong repo và tái sử dụng — không tạo giao diện riêng cho cùng một
+  vai trò/chức năng.
+- Luồng module mới: tipjs public route → `lib/api` → `lib/mappers` → async Server Component
+  → Client enhancement (§IX).
+- Giữ code sạch, dễ đọc, dễ bảo trì.
+- Chỉ tạo file .js hoặc .jsx.
+- Đọc tài liệu Next.js 16 tại `node_modules/next/dist/docs/` trước khi dùng tính năng mới.
+- Tham chiếu implement: `greenmate_admin` (client, env, refresh) — điều chỉnh cho user storefront.
+- **User gửi bảng kích thước Coolmate (5 viewport):** làm theo **§VI-B J** — suy aspect,
+  ghi `breakpoints.js`, không hardcode px rải rác.
+
+---
+
+## XI. NEXT.JS 16 & REACT 19 — KỸ THUẬT HIỆN ĐẠI
+
+> Dự án dùng Next.js 16.2.9 + React 19.2.4 — có các API mới mạnh hơn phiên bản
+> trước rất nhiều. Phải dùng đúng để đạt hiệu suất tối đa.
+
+---
+
+### A. Cache Components + `use cache` (Next.js 16 — quan trọng nhất)
+
+Next.js 16 giới thiệu `'use cache'` directive — thay thế `fetch({ cache })` cũ.
+
+**Bật trong `next.config.mjs`:**
+```js
+const nextConfig = {
+  cacheComponents: true,
+  reactCompiler: true,
+  // + security headers §VII-F, images remotePatterns Cloudinary
+};
+export default nextConfig;
+```
+
+**Data-level cache (cache function):**
+```js
+import { cacheLife } from 'next/cache';
+import { getPublishedProducts } from '@/lib/api/product'; // luôn qua lib/api — có x-api-key
+
+export async function PopularProducts({ type }) {
+  'use cache';
+  cacheLife('hours');
+  const products = await getPublishedProducts({ type, limit: 12 });
+  return products;
+}
+```
+
+**UI-level cache (cache component):**
+```js
+export default async function PopularProducts() {
+  'use cache'
+  cacheLife('hours');
+  const products = await getProducts('hat');
+  return <ProductList products={products} />;
+}
+```
+
+**Uncached data (real-time) → bắt buộc wrap Suspense:**
+```jsx
+// ✓ Dữ liệu tươi stream sau khi shell render
+<Suspense fallback={<CartCountSkeleton />}>
+  <CartCount />   {/* fetch không cache */}
+</Suspense>
+```
+
+---
+
+### B. Streaming & Suspense — Cấu trúc trang đúng
+
+**Nguyên tắc:** tách page thành "static shell" (cache/instant) + "dynamic islands" (Suspense).
+
+```jsx
+// ✓ Page structure chuẩn Next.js 16
+export default async function ProductPage({ params }) {
+  return (
+    <main>
+      {/* Static shell — render ngay, có thể cache */}
+      <ProductHero params={params} />   {/* 'use cache' bên trong */}
+
+      {/* Dynamic island — stream sau */}
+      <Suspense fallback={<ReviewsSkeleton />}>
+        <ProductReviews params={params} />   {/* uncached */}
+      </Suspense>
+
+      <Suspense fallback={<RecommendSkeleton />}>
+        <Recommendations params={params} />
+      </Suspense>
+    </main>
+  );
+}
+```
+
+**`loading.js` vs `<Suspense>`:**
+- `loading.js` → skeleton cho toàn bộ route segment (navigation loading)
+- `<Suspense>` → streaming data bên trong page (ưu tiên dùng cái này khi có thể)
+
+---
+
+### C. Instant Navigation — `unstable_instant`
+
+Export `unstable_instant` từ route để Next.js validate + enable instant navigation:
+
+```js
+// app/san-pham/[slug]/page.js
+export const unstable_instant = { prefetch: 'static' };
+
+export default async function ProductPage({ params }) {
+  return (
+    <div>
+      <Suspense fallback={<ProductInfoSkeleton />}>
+        {params.then(({ slug }) => <ProductInfo slug={slug} />)}
+      </Suspense>
+    </div>
+  );
+}
+
+async function ProductInfo({ slug }) {
+  'use cache'
+  const product = await getProductBySlug(slug);
+  return <ProductDetail product={product} />;
+}
+```
+
+**Quan trọng:** Route dùng `unstable_instant` PHẢI có Suspense bao quanh mọi async component trong page — không thì build fail với error rõ ràng giúp debug.
+
+---
+
+### D. React 19 Hooks — Phải biết dùng đúng chỗ
+
+**`use()` — stream Promise từ Server sang Client:**
+```jsx
+// Server Component (page.js)
+export default function Page() {
+  const productsPromise = getProducts(); // KHÔNG await
+  return (
+    <Suspense fallback={<ProductsSkeleton />}>
+      <ProductList productsPromise={productsPromise} />
+    </Suspense>
+  );
+}
+
+// Client Component
+'use client';
+import { use } from 'react';
+export function ProductList({ productsPromise }) {
+  const products = use(productsPromise); // suspend ở đây
+  return <ul>{products.map(p => <li key={p._id}>{p.name}</li>)}</ul>;
+}
+```
+
+**`useOptimistic()` — Optimistic UI cho Cart/Wishlist:**
+```jsx
+'use client';
+import { useOptimistic, useTransition } from 'react';
+
+export function AddToCartButton({ product }) {
+  const [optimisticCart, addOptimistic] = useOptimistic(
+    cart,
+    (state, newItem) => [...state, newItem],
+  );
+  const [isPending, startTransition] = useTransition();
+
+  function handleAdd() {
+    startTransition(async () => {
+      addOptimistic(product); // UI cập nhật ngay
+      await addToCart(product._id); // Server Action
+    });
+  }
+  // ...
+}
+```
+
+**`useTransition()` — Non-blocking state update (filter, sort, search):**
+```jsx
+'use client';
+import { useTransition } from 'react';
+
+export function ProductFilter({ onFilterChange }) {
+  const [isPending, startTransition] = useTransition();
+
+  function handleChange(value) {
+    startTransition(() => {
+      onFilterChange(value); // không block UI
+    });
+  }
+  return (
+    <div className={isPending ? 'opacity-60' : ''}>
+      {/* filter UI */}
+    </div>
+  );
+}
+```
+
+**`useDeferredValue()` — Debounce render mà không cần setTimeout:**
+```jsx
+'use client';
+import { useDeferredValue } from 'react';
+
+export function SearchResults({ query }) {
+  const deferredQuery = useDeferredValue(query); // render với query cũ trước
+  return <ProductList searchQuery={deferredQuery} />;
+}
+```
+
+**`useActionState()` — Form với Server Action:**
+```jsx
+'use client';
+import { useActionState } from 'react';
+import { addToCartAction } from '@/lib/actions/cart';
+
+export function AddToCartForm({ productId }) {
+  const [state, action, isPending] = useActionState(addToCartAction, null);
+  return (
+    <form action={action}>
+      <input type="hidden" name="productId" value={productId} />
+      <button disabled={isPending} type="submit">
+        {isPending ? 'Đang thêm...' : 'Thêm vào giỏ'}
+      </button>
+      {state?.error && <p className="text-red-500">{state.error}</p>}
+    </form>
+  );
+}
+```
+
+---
+
+### E. Hydration Flash Prevention
+
+Dùng inline script chạy TRƯỚC first paint để tránh flash của theme/locale/user prefs:
+
+```jsx
+// app/layout.js — tránh flash theme
+export default function RootLayout({ children }) {
+  return (
+    <html lang="vi" data-theme="light" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem("theme");if(t)document.documentElement.setAttribute("data-theme",t)}catch(e){}})()`,
+          }}
+        />
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+**Quy tắc:** Component dùng `localStorage` / `sessionStorage` / browser-only API PHẢI:
+1. Dùng inline script để set DOM trước first paint (tránh flash)
+2. Hoặc dùng lazy `useState` initializer: `useState(() => typeof window !== 'undefined' ? localStorage.getItem('key') : null)`
+3. KHÔNG dùng `useEffect` để set state từ storage → gây flash vì effect chạy sau paint
+
+---
+
+### F. Server Actions — Mutation đúng chuẩn
+
+> **Bản đầy đủ (Zod + session):** §IV-F. Không viết action thiếu validate khi đã có §IV.
+
+**Quy tắc Server Actions:**
+- Luôn validate + authenticate bên trong action (không tin tưởng client)
+- Dùng `revalidatePath` / `revalidateTag` sau mutation để refetch
+- Trả về `{ success, error, data }` — đừng throw exception ra client
+- Server Actions tự động có CSRF protection trong Next.js 16
+
+---
+
+## XII. DATA FETCHING HIỆN ĐẠI — CLIENT SIDE
+
+### A. TanStack Query v5 (khi cần client-side fetching)
+
+Cài: `npm install @tanstack/react-query`
+
+Dùng khi nào:
+- Infinite scroll / load more
+- Real-time polling
+- Client-side search với debounce
+- Optimistic updates phức tạp
+
+```jsx
+// app/providers.js
+'use client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useState } from 'react';
+
+export function Providers({ children }) {
+  const [queryClient] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 60 * 1000,         // 1 phút trước khi refetch
+        gcTime: 10 * 60 * 1000,       // 10 phút giữ cache
+      },
+    },
+  }));
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+```
+
+```jsx
+// components/features/ProductList.js — infinite scroll
+'use client';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { loadMoreProductsAction } from '@/lib/actions/product'; // Server Action, KHÔNG import lib/api
+
+export function InfiniteProductList({ categoryId }) {
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
+    queryKey: ['products', categoryId],
+    queryFn: ({ pageParam = 1 }) => loadMoreProductsAction({ categoryId, page: pageParam }),
+    getNextPageParam: (last) => last.hasMore ? last.nextPage : undefined,
+  });
+  // ...
+}
+```
+
+**Quy tắc TanStack Query:**
+- Ưu tiên Server Components + `use cache` cho data tĩnh — TanStack Query chỉ cho dynamic client data
+- **`queryFn` gọi Server Action** — không import `lib/api/*` trong `'use client'` (§IV-A)
+- Không dùng cho hero / grid above-the-fold (§IV-H)
+- Dùng `queryKey` nhất quán: `['entity', id, filters]`
+- Không dùng TanStack Query trong Server Components
+
+---
+
+### B. Parallel Data Fetching — Tránh waterfall
+
+```js
+// ✓ Parallel — cả hai fetch chạy đồng thời
+export default async function Page({ params }) {
+  const { slug } = await params;
+  const [product, relatedProducts] = await Promise.all([
+    getProductBySlug(slug),
+    getRelatedProducts(slug),
+  ]);
+  return <ProductDetail product={product} related={relatedProducts} />;
+}
+
+// ✗ Waterfall — chờ nhau tuần tự, chậm hơn
+export default async function Page({ params }) {
+  const product = await getProductBySlug(params.slug);
+  const related = await getRelatedProducts(params.slug); // phải chờ trên xong
+}
+```
+
+---
+
+## XIII. ANIMATION & MICRO-INTERACTIONS
+
+### A. Motion (Framer Motion v12+)
+
+Cài: `npm install motion`
+
+Dùng cho: Page transitions, card hover, modal, list stagger, scroll animations.
+
+```jsx
+// ✓ Chỉ animate transform/opacity — GPU accelerated
+import { motion } from 'motion/react';
+
+// Card hover scale
+<motion.div
+  whileHover={{ scale: 1.02 }}
+  whileTap={{ scale: 0.98 }}
+  transition={{ duration: 0.15, ease: 'easeOut' }}
+>
+  <ProductCard product={product} />
+</motion.div>
+
+// Stagger list (danh sách sản phẩm xuất hiện theo thứ tự)
+const container = {
+  hidden: {},
+  show: { transition: { staggerChildren: 0.06 } },
+};
+const item = {
+  hidden: { opacity: 0, y: 12 },
+  show: { opacity: 1, y: 0, transition: { duration: 0.25 } },
+};
+
+<motion.ul variants={container} initial="hidden" animate="show">
+  {products.map(p => (
+    <motion.li key={p._id} variants={item}>
+      <ProductCard product={p} />
+    </motion.li>
+  ))}
+</motion.ul>
+```
+
+**Quy tắc Animation:**
+- Chỉ animate `transform` (scale, translate, rotate) và `opacity` — không animate `width/height/top/left`
+- Thời gian: hover 100–200ms, modal enter 250–350ms, page transition 300–400ms
+- Luôn dùng `will-change: transform` cho element animate nhiều lần
+- Tắt animation khi `prefers-reduced-motion`:
+  ```jsx
+  import { useReducedMotion } from 'motion/react';
+  const prefersReducedMotion = useReducedMotion();
+  const transition = prefersReducedMotion ? { duration: 0 } : { duration: 0.3 };
+  ```
+
+### B. CSS View Transitions API (native, không cần thư viện)
+
+Next.js 16 hỗ trợ View Transitions khi navigate giữa các trang:
+
+```js
+// next.config.js
+const nextConfig = {
+  experimental: {
+    viewTransition: true,
+  },
+};
+```
+
+```css
+/* globals.css — định nghĩa transition cho page elements */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.25s;
+}
+```
+
+---
+
+## XIV. ZUSTAND 5 — STATE MANAGEMENT
+
+> **Không** dùng Zustand `persist` làm nguồn giỏ hàng thật — server cart qua API (§V).
+> Zustand chỉ cho: optimistic UI tạm, drawer mở/đóng, wishlist local (giai đoạn sau).
+
+```js
+// stores/useCartUiStore.js — UI ephemeral, không persist thay server cart
+import { create } from 'zustand';
+
+export const useCartUiStore = create((set) => ({
+  isDrawerOpen: false,
+  pendingSkuId: null,
+  openDrawer: () => set({ isDrawerOpen: true }),
+  closeDrawer: () => set({ isDrawerOpen: false }),
+  setPendingSku: (skuId) => set({ pendingSkuId: skuId }),
+}));
+
+// ✓ Selector — tránh re-render
+const isDrawerOpen = useCartUiStore((s) => s.isDrawerOpen);
+
+// ✗ persist toàn bộ items[] — lệch server, khó merge đa thiết bị
+```
+
+---
+
+## XV. PERFORMANCE TOOLS — PHẢI DÙNG TRƯỚC KHI DEPLOY
+
+### A. Bundle Analyzer
+
+```bash
+npm install --save-dev @next/bundle-analyzer
+```
+
+```js
+// next.config.mjs
+const withBundleAnalyzer = require('@next/bundle-analyzer')({
+  enabled: process.env.ANALYZE === 'true',
+});
+export default withBundleAnalyzer({ /* nextConfig */ });
+```
+
+```bash
+ANALYZE=true npm run build   # Mở browser với visual bundle map
+```
+
+Mục tiêu:
+- First load JS per route: < 150KB (gzip)
+- Shared chunk: < 80KB
+- Không có dependency nào > 50KB mà chỉ dùng 1 function
+
+### B. `useReportWebVitals` — Theo dõi Real User Metrics
+
+```jsx
+// app/components/WebVitals.js
+'use client';
+import { useReportWebVitals } from 'next/web-vitals';
+
+export function WebVitals() {
+  useReportWebVitals((metric) => {
+    // Gửi về analytics (Google Analytics, Posthog, custom)
+    if (process.env.NODE_ENV === 'production') {
+      console.log(metric); // thay bằng analytics.track(metric)
+    }
+  });
+  return null;
+}
+
+// app/layout.js
+import { WebVitals } from '@/components/WebVitals';
+export default function Layout({ children }) {
+  return (
+    <html>
+      <body>
+        <WebVitals />
+        {children}
+      </body>
+    </html>
+  );
+}
+```
+
+### C. Virtual Lists — Khi list > 50 items
+
+Dùng `@tanstack/react-virtual` cho danh sách sản phẩm dài:
+
+```bash
+npm install @tanstack/react-virtual
+```
+
+```jsx
+'use client';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { useRef } from 'react';
+
+export function VirtualProductList({ products }) {
+  const parentRef = useRef(null);
+  const virtualizer = useVirtualizer({
+    count: products.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => 320,   // chiều cao ước tính mỗi item
+    overscan: 5,
+  });
+
+  return (
+    <div ref={parentRef} className="h-[600px] overflow-auto">
+      <div style={{ height: virtualizer.getTotalSize() }} className="relative">
+        {virtualizer.getVirtualItems().map((virtualItem) => (
+          <div
+            key={virtualItem.key}
+            style={{ transform: `translateY(${virtualItem.start}px)` }}
+            className="absolute top-0 left-0 w-full"
+          >
+            <ProductCard product={products[virtualItem.index]} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+### D. Intersection Observer — Lazy load sections
+
+```jsx
+'use client';
+import { useEffect, useRef, useState } from 'react';
+
+/**
+ * Hook lazy load section khi vào viewport — không tải trước khi cần
+ */
+export function useLazySection() {
+  const ref = useRef(null);
+  const [isVisible, setIsVisible] = useState(false);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      ([entry]) => { if (entry.isIntersecting) { setIsVisible(true); observer.disconnect(); } },
+      { rootMargin: '200px' },   // bắt đầu load trước 200px
+    );
+    if (ref.current) observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+
+  return { ref, isVisible };
+}
+
+// Dùng để lazy load section nặng
+export function HeavySection() {
+  const { ref, isVisible } = useLazySection();
+  return (
+    <div ref={ref}>
+      {isVisible ? <ActualHeavyContent /> : <SectionSkeleton />}
+    </div>
+  );
+}
+```
+
+---
+
+## XVI. RECOMMENDED LIBRARIES — CÀI KHI CẦN
+
+| Thư viện | Version | Dùng cho | Cài khi |
+|----------|---------|----------|---------|
+| `@tanstack/react-query` | v5 | Infinite scroll, polling (qua Server Action) | Khi có API real |
+| `@tanstack/react-virtual` | v3 | Virtual list > 50 items | Trang danh sách sản phẩm |
+| `motion` | v12+ | Animation mượt mà | Khi cần hover/enter effects |
+| `@next/bundle-analyzer` | latest | Phân tích bundle size | Trước khi deploy |
+| `vaul` | v1 | Bottom sheet mobile (thay custom) | Modal/sheet phức tạp |
+| `cmdk` | v1 | Command palette / search modal | Tìm kiếm nâng cao |
+| `sonner` | v2 | Toast notifications | Khi cần notify user |
+| `date-fns` | v4 | Format ngày giờ | Trang đơn hàng, blog |
+| `zod` | v3 | Validation schema | Form + Server Action |
+| `react-hook-form` | v7 | Form state management | Mọi form |
+
+**Quy tắc chọn thư viện:**
+- Kiểm tra bundle size trên [bundlephobia.com](https://bundlephobia.com) trước khi install
+- Ưu tiên thư viện tree-shakable (import chỉ function cần, không import cả bundle)
+- Với thư viện UI nặng (rich text editor, chart, map): bắt buộc `dynamic(ssr:false)`
+- Không install thư viện chỉ để giải quyết vấn đề đã có giải pháp native (CSS, Web API)
+
+---
+
+## XVII. VOUCHER HIỂN THỊ (ĐỒNG BỘ VỚI TIPJS §XV)
+
+> Thuật toán chọn voucher nằm ở **tipjs** `helpers/voucherResolve.js` — FE **không** tự chọn voucher.
+
+### Quy tắc ProductCard / list
+
+- Giá và `%` giảm: từ API (`product_price_min`, `has_voucher_discount`, `active_voucher`).
+- Strip nhãn voucher: `lib/productVoucher.js` → `resolveVoucherStripForCard(product_voucher, active_voucher)`.
+- **Chỉ hiện strip khi có `active_voucher`** (voucher đang tính vào giá).
+- Nhãn marketing **không** được khác mã `active_voucher` — nếu `product_voucher.code` lệch, dùng tên từ `active_voucher`.
+
+### Khi làm tính năng giá/voucher mới
+
+1. Đọc tipjs `.cursorrules` §XV trước.
+2. Không hiển thị `product_voucher` độc lập khi không có `has_voucher_discount`.
+3. Logic quan trọng mới → bổ sung section này hoặc tipjs §XV.
+
+---
+
+## XVIII. COOKBOOK — MODULE MỚI (STOREFRONT)
+
+> Checklist bắt buộc trước khi merge module nối API — tránh sửa đi sửa lại khi lên production.
+
+### A. Thứ tự triển khai (foundation → feature)
+
+1. **tipjs** — public route (nếu chưa có), response `SuccessResponse`, Redis cache backend (nếu list nặng)
+2. **`.env.example`** — `NEXT_PUBLIC_API_URL`, `API_KEY`, `NEXT_PUBLIC_SITE_URL`
+3. **`lib/shared/env.js`** + **`lib/shared/response.js`**
+4. **`lib/api/client.js`** — x-api-key, auth headers, 401 refresh, parse metadata
+5. **`lib/auth/sessionCookies.js`** + **`refreshAccessToken.js`** (khi module cần login)
+6. **`lib/api/<entity>.js`** — cache tag đúng §IV-E
+7. **`lib/mappers/<entity>.js`** — map sang shape component
+8. **`lib/actions/<entity>.js`** — mutation + Zod (nếu có write)
+9. **Page async Server Component** + `loading.js` + `error.js`
+   - Trang home/category: hero qua `HeroSectionBlock` (§IX-E), không await banner ở page
+10. **Component** — SSR static layer + client overlay (§IX) nếu có slider/interaction
+11. **Xóa mock** — không để `MOCK_*` và API cùng tồn tại trên production path
+12. **Manual test** — mobile 375px + desktop 1280px, throttling Slow 4G cho LCP
+
+### B. Checklist từng PR module
+
+- [ ] Không gọi API từ `'use client'`?
+- [ ] `x-api-key` qua server-only env?
+- [ ] Cache đúng bảng §IV-E (không `no-store` nhầm cho catalog)?
+- [ ] `revalidateTag` sau mutation liên quan?
+- [ ] Mapper tách khỏi component?
+- [ ] Skeleton cùng kích thước content thật?
+- [ ] Ảnh Cloudinary: `sizes` + `quality` nhất quán SSR/client?
+- [ ] Voucher/giá từ API enrich — không tự tính (§XVII)?
+- [ ] Error message tiếng Việt, không leak stack?
+- [ ] PageSpeed / Web Vitals không regress (§VI-C)?
+
+### C. Thứ tự ưu tiên nối API (gợi ý roadmap)
+
+| Phase | Module | Ghi chú |
+|-------|--------|---------|
+| 1 | Foundation (`client`, `env`, `response`) | Blocker mọi module |
+| 2 | Product list + PDP | Public tipjs đã có |
+| 3 | Banner hero | Cần public route tipjs |
+| 4 | Collection / category PLP | |
+| 5 | Auth user + profile | Cookie + actions |
+| 6 | Cart + checkout | `no-store`, Suspense, optimistic UI |
+| 7 | Search, comment, notification | TanStack Query nếu infinite |
+
+### D. Phụ thuộc backend (tipjs) — phải có trước khi nối FE
+
+| FE cần | Tipjs hiện trạng | Hành động |
+|--------|------------------|-----------|
+| PDP `/san-pham/[slug]` | `GET /product/:id` chỉ ObjectId | Thêm `GET /product/slug/:slug` hoặc search by slug |
+| Hero banner | Banner chỉ admin RBAC | Thêm `GET /banner/public?placement=` |
+| `milkseed` type | Factory có thể chưa đăng ký | Đăng ký `productRegistry` trước khi list sữa hạt |
+| Order status sau checkout | Consumer RabbitMQ — chưa API list | UI "đang xử lý" — API order sau |
+
+---
+
+## XIX. CHUẨN E-COMMERCE CAO CẤP (COOLMATE-LIKE)
+
+> Mục tiêu: catalog nhanh như static, commerce đúng như app, không đánh đổi bảo mật.
+
+### A. Trải nghiệm tốc độ (perceived performance)
+
+- **Trang chủ / PLP:** HTML có sản phẩm + hero ngay từ server — không spinner full-page.
+- **Instant navigation:** `unstable_instant` + prefetch link danh mục (§XI-C) khi đã ổn Suspense.
+- **Optimistic cart:** `useOptimistic` + `useTransition` — badge giỏ cập nhật trước khi API xong.
+- **Skeleton có nghĩa:** pulse đúng layout card, không flash trắng.
+- **Ảnh:** Cloudinary + `next/image`; hero slide 1 `priority` / `fetchPriority="high"` duy nhất.
+
+### B. Mobile-first commerce
+
+- PDP: CTA sticky bottom mobile (`Thêm vào giỏ`) — `brand-accent-deep` (§VI-A §C.1).
+- Touch target ≥ 44px (§VI-B).
+- Cart drawer / sheet — `dynamic` + `vaul` khi cần; không block scroll body.
+- Checkout: form ít bước, validate inline, keyboard-friendly.
+
+### C. SEO & discoverability (sau phase mock)
+
+- PDP: `generateMetadata` async từ `getProductBySlug` — title, description, OG image từ SP thật.
+- PLP: canonical URL, một `h1` semantic.
+- `sitemap.js` / `robots.js` — đồng bộ `NEXT_PUBLIC_SITE_URL`.
+- JSON-LD Product — backlog sau khi có nội dung thật (§II).
+
+### D. Tin cậy & conversion
+
+- Hiển thị stock thật từ `sku_stock` — disable CTA khi hết hàng.
+- Giá/giảm giá chỉ từ API — strip voucher khi `has_voucher_discount` (§XVII).
+- Checkout async (RabbitMQ tipjs): UI "Đang xử lý đơn" + polling hoặc redirect order status.
+- Empty state rõ ràng — không grid trống im lặng.
+
+### E. Quan sát production (bắt buộc trước go-live)
+
+- `useReportWebVitals` → analytics (§XV-B).
+- `ANALYZE=true npm run build` — first load JS route chủ < 150KB gzip.
+- Lighthouse CI hoặc manual: Mobile LCP < 2.5s, CLS < 0.1, INP < 200ms.
+- Log API 5xx phía server — không log ra browser.
+
+### F. Anti-patterns e-commerce (tránh)
+
+```
+✗ Toàn trang 'use client' vì cần vài nút bấm
+✗ Giỏ hàng chỉ localStorage — mất sync đa thiết bị
+✗ Flash sale đếm ngược gây CLS (dùng fixed height container)
+✗ Popup newsletter che CTA trong 3s đầu (ảnh hưởng INP/LCP)
+✗ A/B đổi hero bằng client-only — mất SEO + LCP
+✗ Hardcode promo text khác DB voucher active
+```

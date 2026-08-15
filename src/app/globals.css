@@ -1,26 +1,364 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* Giữ chỗ scrollbar — tránh content/header nhảy ngang khi modal khóa scroll */
+html {
+  scrollbar-gutter: stable;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* Khóa scroll overlay — html overflow hidden; gutter stable giữ layout */
+html[data-scroll-locked] {
+  overflow: hidden;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+html[data-scroll-locked] body {
+  overflow: hidden;
+}
+
+/* scrollbar-gutter: stable đã giữ chỗ — KHÔNG padding-right thêm (gây nhảy header ~10px) */
+@supports not (scrollbar-gutter: stable) {
+  html[data-scroll-locked] [data-fixed-chrome] {
+    padding-right: var(--gm-scrollbar-width, 0px);
   }
 }
 
+/* Auth modal — mobile: bottom sheet trượt từ dưới (Coolmate) · desktop: dialog giữa màn hình */
+.auth-modal-root {
+  pointer-events: none;
+}
+
+.auth-modal-root[data-open='true'] {
+  pointer-events: auto;
+}
+
+/* Mở: dim ngay (tránh 1 frame sáng) · đóng: fade out */
+.auth-modal-backdrop {
+  opacity: 0;
+  transition: opacity 280ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.auth-modal-root[data-open='true'] .auth-modal-backdrop {
+  opacity: 1;
+  transition: none;
+}
+
+.auth-modal-backdrop-dim {
+  background-color: rgba(0, 0, 0, 0.58);
+}
+
+.auth-modal-backdrop-blur {
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+/* Đóng — ẩn panel khỏi accessibility/paint flash */
+.auth-modal-root:not([data-open='true']) .auth-modal-panel {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.auth-modal-root[data-open='true'] .auth-modal-panel {
+  visibility: visible;
+}
+
+/* Mobile + iPad (<1024): slide up full-width sheet */
+.auth-modal-panel {
+  transform: translate3d(0, 100%, 0);
+  transition: transform 420ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.auth-modal-root[data-open='true'] .auth-modal-panel {
+  transform: translate3d(0, 0, 0);
+}
+
+@media (min-width: 1024px) {
+  .auth-modal-panel {
+    transform: translate3d(0, 16px, 0) scale(0.98);
+    opacity: 0;
+    transition: transform 320ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+
+  .auth-modal-root[data-open='true'] .auth-modal-panel {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+    /* opacity instant khi mở — chỉ animate transform, tránh flash trắng */
+    transition:
+      transform 320ms cubic-bezier(0.33, 1, 0.68, 1),
+      opacity 0s;
+  }
+
+  .auth-modal-root:not([data-open='true']) .auth-modal-panel {
+    transition:
+      transform 280ms cubic-bezier(0.33, 1, 0.68, 1),
+      opacity 200ms cubic-bezier(0.33, 1, 0.68, 1),
+      visibility 0s linear 280ms;
+  }
+
+  /* Form dài (signup) — scroll dọc ẩn thanh, không scroll ngang */
+  .auth-modal-body {
+    scrollbar-width: none;
+  }
+
+  .auth-modal-body::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-modal-root {
+    transition: none !important;
+  }
+
+  .auth-modal-backdrop,
+  .auth-modal-panel {
+    transition: none !important;
+  }
+
+  .auth-modal-panel {
+    transform: none;
+    opacity: 1;
+  }
+
+  .auth-modal-root:not([data-open='true']) .auth-modal-panel {
+    visibility: hidden;
+  }
+}
+
+/* Search modal — trượt từ trên xuống + fade (GPU transform/opacity) */
+.search-modal-root {
+  pointer-events: none;
+}
+
+.search-modal-root[data-open='true'] {
+  pointer-events: auto;
+}
+
+.search-modal-backdrop {
+  opacity: 0;
+  transition: opacity 320ms cubic-bezier(0.33, 1, 0.68, 1) 50ms;
+}
+
+.search-modal-root[data-open='true'] .search-modal-backdrop {
+  opacity: 1;
+}
+
+.search-modal-root:not([data-open='true']) .search-modal-backdrop {
+  transition: opacity 260ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+/* Thanh search — trượt từ mép trên viewport xuống */
+.search-modal-top-bar {
+  transform: translate3d(0, -100%, 0);
+  opacity: 0;
+  transition:
+    transform 360ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 280ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.search-modal-root[data-open='true'] .search-modal-top-bar {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+}
+
+.search-modal-root:not([data-open='true']) .search-modal-top-bar {
+  pointer-events: none;
+  transition:
+    transform 300ms cubic-bezier(0.32, 0.72, 0.2, 1),
+    opacity 220ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.search-modal-root:not([data-open='true']) .search-modal-stack {
+  pointer-events: none;
+}
+
+/* Panel kết quả — theo sau top bar, trượt nhẹ từ trên */
+.search-modal-panel {
+  transform: translate3d(0, -32px, 0);
+  opacity: 0;
+  transition:
+    transform 380ms cubic-bezier(0.32, 0.72, 0, 1) 70ms,
+    opacity 300ms cubic-bezier(0.33, 1, 0.68, 1) 50ms;
+}
+
+.search-modal-root[data-open='true'] .search-modal-panel {
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+}
+
+.search-modal-root:not([data-open='true']) .search-modal-panel {
+  transform: translate3d(0, -20px, 0);
+  opacity: 0;
+  transition:
+    transform 280ms cubic-bezier(0.32, 0.72, 0.2, 1),
+    opacity 200ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-modal-backdrop,
+  .search-modal-top-bar,
+  .search-modal-panel {
+    transition: none !important;
+  }
+
+  .search-modal-root[data-open='true'] .search-modal-top-bar,
+  .search-modal-root[data-open='true'] .search-modal-panel {
+    transform: none;
+    opacity: 1;
+  }
+
+  .search-modal-root:not([data-open='true']) .search-modal-top-bar,
+  .search-modal-root:not([data-open='true']) .search-modal-panel {
+    transform: none;
+    opacity: 0;
+  }
+}
+
+/* PDP CTA — luôn emit utility (token trong breakpoints.js) */
+@source inline("bg-brand-accent-deep",
+  "bg-brand-accent-muted",
+  "bg-brand-accent-dark",
+  "bg-brand-sale",
+  "bg-brand-loading",
+  "lg:h-[44px]"
+);
+
+/* Font — dùng `inline` để class font-sans nhúng thẳng var(--font-montserrat).
+   next/font đặt --font-montserrat trên <body> (không phải :root) nên @theme thường sẽ rỗng. */
+@theme inline {
+  --font-sans: var(--font-montserrat), Arial, Helvetica, sans-serif;
+}
+
+@theme {
+  /* Bộ màu thương hiệu GreenMate — chủ đạo nâu đất / đà (không xanh lá) */
+  --color-brand-primary: #6B4E3D;
+  /* Nâu đất chủ đạo — link, chip active, focus, swatch (thay xanh #1E4620) */
+  --color-brand-primary-light: #8B6B4F;
+  /* Nâu đất nhạt — topbar, accent phụ */
+  --color-brand-accent: #D4A373;
+  /* Vàng nâu màu hạt/sữa */
+  --color-brand-accent-dark: #A67B4A;
+  /* Nâu đà đậm — swatch biến thể đang chọn */
+  --color-brand-accent-muted: #A08060;
+  /* Nâu đà trung — PDP vùng +/- */
+  --color-brand-accent-deep: #23160F;
+  /* Nâu đà đen đậm — PDP CTA thêm giỏ */
+  --color-brand-accent-soft: #EDE4D8;
+  /* Nâu đà nhạt — swatch chưa chọn */
+  --color-brand-sale: #EA580C;
+  /* Cam đậm — pill % giảm (tách khỏi nâu đất chủ đạo) */
+  --color-brand-loading: #FF6600;
+  /* Cam sáng — thanh loading điều hướng (kiểu YouTube) */
+  --color-brand-dark: #1A1A1A;
+  /* Đen chữ */
+  --color-brand-light: #F4F3EF;
+  /* Trắng kem nền sữa */
+  --color-brand-gray: #F8F9FA;
+  /* Xám nhạt nền khối */
+}
+
+/* Định nghĩa màu nền và màu chữ mặc định toàn trang theo phong cách Coolmate */
+/* Trỏ thẳng --font-montserrat (next/font đặt trên <body>) — không phụ thuộc Tailwind emit --font-sans */
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--color-brand-gray);
+  color: var(--color-brand-dark);
+  font-family: var(--font-montserrat), Arial, Helvetica, sans-serif;
+}
+
+/* Ẩn scrollbar ngang trên mobile (StoryMenu, HeroSlider...) */
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hiệu ứng slide từ dưới lên — dùng cho PromotionBar */
+@keyframes slide-up-in {
+  from {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-slide-up-in {
+  animation: slide-up-in 0.4s ease-out both;
+}
+
+/* Toast thêm giỏ — slide từ phải vào (Coolmate) */
+@keyframes slide-in-from-right {
+  from {
+    transform: translateX(calc(100% + 20px));
+    opacity: 0;
+  }
+
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.animate-slide-in-from-right {
+  animation: slide-in-from-right 0.32s ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-mobile-hub-panel {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Checkout success — pop vòng tròn + vẽ nét dấu tích */
+@keyframes checkout-success-pop {
+  0% {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes checkout-success-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.checkout-success-check-icon {
+  animation: checkout-success-pop 0.48s cubic-bezier(0.34, 1.4, 0.64, 1) both;
+  will-change: transform;
+}
+
+.checkout-success-check-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: checkout-success-draw 0.58s ease-out 0.36s forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .checkout-success-check-icon {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+
+  .checkout-success-check-path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ProductSlider iPad — sync PRODUCT_SLIDER_IPAD_SLIDE_WIDTH trong breakpoints.js */
+.gm-product-slider-ipad .swiper-slide {
+  width: clamp(230px, calc(230px + (100vw - 768px) * 0.346), 248px) !important;
+  height: auto;
+  flex-shrink: 0;
 }
