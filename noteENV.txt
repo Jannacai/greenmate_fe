@@ -1,0 +1,5 @@
+NEXT_PUBLIC_API_URL=http://localhost:3055/api/v1
+# Lấy từ MongoDB → shopDev → Apikeys → field "key"
+API_KEY=123456789
+# Shared secret với greenmate_admin — dùng để xác thực webhook revalidate cache
+REVALIDATE_SECRET=greenmate-revalidate-secret-dev
